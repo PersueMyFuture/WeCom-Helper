@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="xposed_scope">
+        <item>com.tencent.weworkenterprise</item>
+        <item>com.hayden.hap.weworklocal</item>
+    </string-array>
+    <string name="app_name">企业微信增强</string>
+</resources>

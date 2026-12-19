@@ -1,0 +1,31 @@
+apply plugin: 'com.android.application'
+
+android {
+    namespace 'com.wwenhance.xp'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "com.wwenhance.xp"
+        minSdk 23
+        multiDexEnabled false
+        targetSdk 35
+        versionCode 1
+        versionName "1.0"
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    buildTypes {
+        debug { signingConfig null }
+        release {
+            minifyEnabled false
+            signingConfig null
+        }
+    }
+    lint { abortOnError false }
+}
+
+dependencies {
+    compileOnly files('libs/xposed-api-82.jar')
+}
