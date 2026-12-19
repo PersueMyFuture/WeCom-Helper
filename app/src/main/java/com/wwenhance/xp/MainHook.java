@@ -11,6 +11,7 @@ import android.os.Looper;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -66,6 +67,7 @@ public class MainHook implements IXposedHookLoadPackage {
     private static final String KEY_PC_LOGIN = "pc_auto_login";
     private static final String KEY_LOCAL_DELETE = "local_only_delete";
     private static final String KEY_HIDDEN_MSGS = "hidden_msg_ids";
+    private static final String KEY_RESTORE_DELETED = "restore_deleted_on_restart";
     private static final String KEY_AUTO_DOWNLOAD = "auto_download_chat_files";
     private static final String KEY_WIFI_ONLY = "auto_download_wifi_only";
     private static final String KEY_MAX_MB = "auto_download_max_mb";
@@ -81,6 +83,7 @@ public class MainHook implements IXposedHookLoadPackage {
     private static volatile boolean blockReadReceipt = true;
     private static volatile boolean pcAutoLogin = true;
     private static volatile boolean localOnlyDelete = true;
+    private static volatile boolean restoreDeletedOnRestart = false;
     private static volatile boolean autoDownload = false;
     private static volatile boolean wifiOnly = true;
     private static volatile int maxFileMb = 50;
@@ -196,14 +199,20 @@ public class MainHook implements IXposedHookLoadPackage {
         blockReadReceipt = prefs.getBoolean(KEY_BLOCK_READ, true);
         pcAutoLogin = prefs.getBoolean(KEY_PC_LOGIN, true);
         localOnlyDelete = prefs.getBoolean(KEY_LOCAL_DELETE, true);
+        restoreDeletedOnRestart = prefs.getBoolean(KEY_RESTORE_DELETED, false);
         try {
             HIDDEN_IDS.clear();
-            Set<String> saved = prefs.getStringSet(KEY_HIDDEN_MSGS, Collections.emptySet());
-            if (saved != null) {
-                for (String s : saved) {
-                    try {
-                        HIDDEN_IDS.add(Long.parseLong(s));
-                    } catch (NumberFormatException ignored) {
+            if (restoreDeletedOnRestart) {
+                prefs.edit().remove(KEY_HIDDEN_MSGS).apply();
+                log("restore hidden msgs on restart");
+            } else {
+                Set<String> saved = prefs.getStringSet(KEY_HIDDEN_MSGS, Collections.emptySet());
+                if (saved != null) {
+                    for (String s : saved) {
+                        try {
+                            HIDDEN_IDS.add(Long.parseLong(s));
+                        } catch (NumberFormatException ignored) {
+                        }
                     }
                 }
             }
@@ -218,7 +227,7 @@ public class MainHook implements IXposedHookLoadPackage {
         spoofClientType = prefs.getBoolean(KEY_CLIENT_TYPE, true);
         log("prefs anti=" + antiRevoke + " wm=" + hideWatermark + " alive=" + keepAlive
                 + " read=" + blockReadReceipt + " pc=" + pcAutoLogin + " dl=" + autoDownload
-                + " ctype=" + spoofClientType);
+                + " ctype=" + spoofClientType + " restoreDel=" + restoreDeletedOnRestart);
     }
 
     private static void hookActivityResume() {
@@ -1110,6 +1119,30 @@ public class MainHook implements IXposedHookLoadPackage {
         }
     }
 
+    private static void restoreAllHiddenMessages(Activity activity) {
+        synchronized (HIDDEN_IDS) {
+            HIDDEN_IDS.clear();
+        }
+        if (prefs != null) {
+            prefs.edit().remove(KEY_HIDDEN_MSGS).apply();
+        }
+        log("manual restore all hidden messages");
+        try {
+            android.widget.Toast.makeText(activity, "已恢复所有本地删除的消息",
+                    android.widget.Toast.LENGTH_SHORT).show();
+        } catch (Throwable ignored) {
+        }
+        if (activity != null) {
+            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                try {
+                    activity.recreate();
+                } catch (Throwable t) {
+                    log("recreate err " + t);
+                }
+            }, 200);
+        }
+    }
+
     private static Long readLongField(Object obj, String field) {
         if (obj == null) return null;
         if (obj instanceof Number) return ((Number) obj).longValue();
@@ -1249,6 +1282,15 @@ public class MainHook implements IXposedHookLoadPackage {
         localDel.setChecked(sp.getBoolean(KEY_LOCAL_DELETE, true));
         box.addView(localDel);
 
+        final CheckBox restoreDel = new CheckBox(activity);
+        restoreDel.setText("重启后恢复本地删除消息");
+        restoreDel.setChecked(sp.getBoolean(KEY_RESTORE_DELETED, false));
+        box.addView(restoreDel);
+
+        final Button resetDel = new Button(activity);
+        resetDel.setText("手动重置所有本地删除消息");
+        box.addView(resetDel);
+
         final CheckBox autoDl = new CheckBox(activity);
         autoDl.setText("自动下载聊天文件");
         autoDl.setChecked(sp.getBoolean(KEY_AUTO_DOWNLOAD, false));
@@ -1308,6 +1350,11 @@ public class MainHook implements IXposedHookLoadPackage {
             localOnlyDelete = isChecked;
             sp.edit().putBoolean(KEY_LOCAL_DELETE, isChecked).apply();
         });
+        restoreDel.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            restoreDeletedOnRestart = isChecked;
+            sp.edit().putBoolean(KEY_RESTORE_DELETED, isChecked).apply();
+        });
+        resetDel.setOnClickListener(v -> restoreAllHiddenMessages(activity));
         autoDl.setOnCheckedChangeListener((buttonView, isChecked) -> {
             autoDownload = isChecked;
             sp.edit().putBoolean(KEY_AUTO_DOWNLOAD, isChecked).apply();
