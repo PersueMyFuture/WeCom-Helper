@@ -6,17 +6,20 @@ import android.app.Application;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Canvas;
+import android.graphics.drawable.GradientDrawable;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.RelativeLayout;
 import android.widget.TextView;
@@ -120,6 +123,8 @@ public class MainHook implements IXposedHookLoadPackage {
     private static final Set<String> DL_INFLIGHT = Collections.synchronizedSet(new HashSet<String>());
     private static final Set<Long> RESTORED_REVOKED = Collections.synchronizedSet(new HashSet<Long>());
     private static final Set<Long> SYNC_RESTORED = Collections.synchronizedSet(new HashSet<Long>());
+    private static final Set<String> PRED_LOGGED = Collections.synchronizedSet(new HashSet<String>());
+    private static final Set<String> PROMPT_LOGONCE = Collections.synchronizedSet(new HashSet<String>());
     private static final ExecutorService DOWNLOAD_IO = Executors.newSingleThreadExecutor();
     private static Class<?> messageBaseViewClass;
     private static final java.util.Map<View, Runnable> NOTICE_POLLERS =
@@ -603,34 +608,46 @@ public class MainHook implements IXposedHookLoadPackage {
 
     private static void hookRecallPredicates() {
         try {
-            Class<?> c = XposedHelpers.findClassIfExists("com.tencent.wework.msg.model.MessageItem", appClassLoader);
-            if (c == null) return;
-            for (String name : new String[]{"isRevokeNotrace", "isRevoked"}) {
-                XposedBridge.hookAllMethods(c, name, new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        if (!antiRevoke) return;
-                        try {
-                            Object result = param.getResult();
-                            if (!(result instanceof Boolean) || !((Boolean) result)) return;
-                            Object info = null;
-                            if (param.args != null) {
-                                for (Object arg : param.args) {
-                                    Object candidate = extractMessageObject(arg);
-                                    if (candidate != null) { info = candidate; break; }
+            Class<?>[] classes = new Class<?>[]{
+                    XposedHelpers.findClassIfExists("com.tencent.wework.msg.model.MessageItem", appClassLoader),
+                    XposedHelpers.findClassIfExists("com.tencent.wework.msg.model.RevokableMessageItem", appClassLoader)
+            };
+            for (Class<?> c : classes) {
+                if (c == null) continue;
+                for (String name : new String[]{"isRevokeNotrace", "isRevoked"}) {
+                    XposedBridge.hookAllMethods(c, name, new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            if (!antiRevoke) return;
+                            try {
+                                Object result = param.getResult();
+                                if (!(result instanceof Boolean) || !((Boolean) result)) return;
+                                Object info = null;
+                                if (param.args != null) {
+                                    for (Object arg : param.args) {
+                                        Object candidate = extractMessageObject(arg);
+                                        if (candidate != null) { info = candidate; break; }
+                                    }
                                 }
+                                if (info != null) {
+                                    long id = getLong(info, "id");
+                                    long remote = getLong(info, "remoteId");
+                                    boolean cached = (id != 0 && RESTORED_REVOKED.contains(id))
+                                            || (remote != 0 && RESTORED_REVOKED.contains(remote));
+                                    if (cached) {
+                                        if (PRED_LOGGED.add(name + ":" + id + ":" + remote)) {
+                                            log("recall predicate force false " + name + " id=" + id + " remote=" + remote);
+                                        }
+                                        param.setResult(false);
+                                        return;
+                                    }
+                                }
+                            } catch (Throwable t) {
+                                log("recall predicate err " + t);
                             }
-                            String ids = "";
-                            if (info != null) {
-                                ids = " id=" + getLong(info, "id") + " remote=" + getLong(info, "remoteId")
-                                        + " flag=" + Integer.toHexString(getInt(info, "flag"));
-                            }
-                            log("recall predicate true " + name + ids + " args=" + (param.args == null ? 0 : param.args.length));
-                        } catch (Throwable t) {
-                            log("recall predicate err " + t);
                         }
-                    }
-                });
+                    });
+                }
             }
             log("recall predicate hooks installed");
         } catch (Throwable t) {
@@ -744,7 +761,9 @@ public class MainHook implements IXposedHookLoadPackage {
             if (remoteId != 0) RESTORED_REVOKED.add(remoteId);
             if (id != 0) RESTORED_REVOKED.add(id);
             saveRecalledIds();
-            log("revoked prompt kept " + remoteId + "/" + id);
+            if (PROMPT_LOGONCE.add(remoteId + "/" + id)) {
+                log("revoked prompt kept " + remoteId + "/" + id);
+            }
             return;
         }
 
@@ -752,7 +771,7 @@ public class MainHook implements IXposedHookLoadPackage {
             MsgCache c = new MsgCache();
             c.content = (byte[]) XposedHelpers.getObjectField(info, "content");
             c.contentType = getInt(info, "contentType");
-            c.flag = getInt(info, "flag");
+            c.flag = getInt(info, "flag") & ~0x20 & ~0x08000000;
             c.extraContent = cloneObject(XposedHelpers.getObjectField(info, "extraContent"));
             c.extras = cloneObject(XposedHelpers.getObjectField(info, "extras"));
             c.appinfo = (byte[]) XposedHelpers.getObjectField(info, "appinfo");
@@ -995,43 +1014,15 @@ public class MainHook implements IXposedHookLoadPackage {
                 @Override
                 public void onViewAttachedToWindow(final View v) {
                     maybeAddRestoredNotice(v);
-                    if (NOTICE_POLLERS.containsKey(v)) return;
-                    final java.lang.ref.WeakReference<View> wr =
-                            new java.lang.ref.WeakReference<View>(v);
-                    final Runnable poll = new Runnable() {
-                        @Override
-                        public void run() {
-                            View vv = wr.get();
-                            if (vv == null || !vv.isAttachedToWindow()) return;
-                            maybeAddRestoredNotice(vv);
-                            vv.postDelayed(this, 500);
-                        }
-                    };
-                    NOTICE_POLLERS.put(v, poll);
-                    v.postDelayed(poll, 300);
                 }
 
                 @Override
                 public void onViewDetachedFromWindow(View v) {
-                    Runnable poll = NOTICE_POLLERS.remove(v);
-                    if (poll != null) v.removeCallbacks(poll);
                     if (v instanceof ViewGroup) {
                         ViewGroup vg = (ViewGroup) v;
                         View old = vg.findViewWithTag("ww_revoked_notice");
                         if (old != null) removeRevokedNotice(vg, old);
                     }
-                }
-            };
-            View.OnLayoutChangeListener layout = new View.OnLayoutChangeListener() {
-                @Override
-                public void onLayoutChange(View v, int l, int t, int r, int b,
-                                           int ol, int ot, int or, int ob) {
-                    v.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            maybeAddRestoredNotice(v);
-                        }
-                    });
                 }
             };
             XposedBridge.hookAllConstructors(clazz, new XC_MethodHook() {
@@ -1040,8 +1031,6 @@ public class MainHook implements IXposedHookLoadPackage {
                     if (!(param.thisObject instanceof View)) return;
                     View v = (View) param.thisObject;
                     v.addOnAttachStateChangeListener(attach);
-                    v.addOnLayoutChangeListener(layout);
-                    log("notice view hooked " + v.getClass().getName());
                     maybeAddRestoredNotice(v);
                 }
             });
@@ -1123,19 +1112,24 @@ public class MainHook implements IXposedHookLoadPackage {
                         + " view=" + view.getClass().getName());
             }
             String viewName = view.getClass().getSimpleName();
-            if (!revoked && (viewName.contains("Revoked") || viewName.contains("SystemInfo"))
+            if (!revoked && (viewName.contains("Revoked"))
                     && (matchId != 0 || matchLocal != 0)) {
                 revoked = true;
             }
-            if (revoked && (viewName.contains("SystemInfo") || viewName.contains("Revoked"))) {
+            if (revoked && viewName.contains("Revoked")) {
                 if (matchId != 0) NATIVE_PROMPT_IDS.add(matchId);
                 if (matchLocal != 0) NATIVE_PROMPT_IDS.add(matchLocal);
+                boolean hasOriginal = false;
+                try {
+                    hasOriginal = !cachedMessageText(matchId, matchLocal).isEmpty();
+                } catch (Throwable ignored) {
+                }
+                if (hasOriginal) {
+                    log("hide prompt row " + matchId + "/" + matchLocal);
+                    vg.setVisibility(View.GONE);
+                    return;
+                }
                 applyNativeNoticeRow(vg, item, raw, matchId, matchLocal);
-                return;
-            }
-            if (NATIVE_PROMPT_IDS.contains(matchId) || NATIVE_PROMPT_IDS.contains(matchLocal)) {
-                log("hide duplicate " + matchId + "/" + matchLocal + " view=" + viewName);
-                vg.setVisibility(View.GONE);
                 return;
             }
             View old = vg.findViewWithTag("ww_revoked_notice");
@@ -1147,7 +1141,7 @@ public class MainHook implements IXposedHookLoadPackage {
             }
             if (old != null && revealed) {
                 old.setVisibility(View.VISIBLE);
-                old.setAlpha(0.45f);
+                old.setAlpha(0.35f);
                 restoreOriginalChildren(vg);
                 return;
             }
@@ -1165,7 +1159,7 @@ public class MainHook implements IXposedHookLoadPackage {
             notice.setGravity(android.view.Gravity.CENTER);
             int pad = (int) (24 * vg.getResources().getDisplayMetrics().density);
             notice.setPadding(0, pad, 0, pad);
-            notice.setBackgroundColor(0xFFF2F3F5);
+            notice.setBackgroundColor(0xFFFFFFFF);
             notice.setTag("ww_revoked_notice");
             notice.setClickable(true);
             notice.setOnClickListener(new View.OnClickListener() {
@@ -1175,35 +1169,39 @@ public class MainHook implements IXposedHookLoadPackage {
                         boolean nowRevealed = NOTICE_REVEALED.contains(highlightId);
                         if (nowRevealed) {
                             NOTICE_REVEALED.remove(highlightId);
+                            v.setVisibility(View.VISIBLE);
                             v.setAlpha(1f);
+                            restoreOriginalChildren(vg);
                             hideOriginalChildren(vg);
                             log("toggle cover " + highlightId);
                             return;
                         }
                         NOTICE_REVEALED.add(highlightId);
                         restoreOriginalChildren(vg);
-                        try {
-                            XposedHelpers.setLongField(vg, "y", matchLocal);
-                        } catch (Throwable ignored) {
-                        }
-                        v.setAlpha(0.45f);
-                        XposedHelpers.callMethod(vg, "i2");
-                        log("toggle reveal " + highlightId);
+                        v.setVisibility(View.VISIBLE);
+                        v.setAlpha(0.35f);
+                        log("toggle fade " + highlightId);
                     } catch (Throwable t) {
                         log("highlight err " + t);
                     }
                 }
             });
-            if (revealed) {
-                restoreOriginalChildren(vg);
-                notice.setAlpha(0.45f);
-            } else {
-                hideOriginalChildren(vg);
-            }
+            restoreOriginalChildren(vg);
+            notice.setAlpha(1f);
             RelativeLayout.LayoutParams lp = new RelativeLayout.LayoutParams(
                     RelativeLayout.LayoutParams.MATCH_PARENT,
-                    RelativeLayout.LayoutParams.WRAP_CONTENT);
+                    RelativeLayout.LayoutParams.MATCH_PARENT);
+            int pl = vg.getPaddingLeft();
+            int pt = vg.getPaddingTop();
+            int pr = vg.getPaddingRight();
+            int pb = vg.getPaddingBottom();
+            if (pl != 0 || pt != 0 || pr != 0 || pb != 0) {
+                vg.setClipChildren(false);
+                vg.setClipToPadding(false);
+                lp.setMargins(-pl, -pt, -pr, -pb);
+            }
             vg.addView(notice, lp);
+            hideOriginalChildren(vg);
             log("notice added " + highlightId);
         } catch (Throwable t) {
             log("notice err " + t);
@@ -1293,46 +1291,43 @@ public class MainHook implements IXposedHookLoadPackage {
             public void onClick(View v) {
                 if (NOTICE_REVEALED.contains(highlightId)) {
                     NOTICE_REVEALED.remove(highlightId);
-                    setViewContent(v, noticeText);
-                    v.setBackgroundColor(0x00000000);
-                    v.setAlpha(1f);
-                    v.setVisibility(View.VISIBLE);
-                    if (v instanceof TextView) ((TextView) v).setTextColor(0xFF888888);
+                    if (v instanceof TextView) restoreNoticeStyle((TextView) v, noticeText);
+                    else {
+                        setViewContent(v, noticeText);
+                        v.setBackgroundColor(0x00000000);
+                        v.setAlpha(1f);
+                        v.setVisibility(View.VISIBLE);
+                    }
+                    hideRevealedOriginal(v.getRootView(), vg, originalText);
                     log("toggle cover " + highlightId);
                 } else {
                     NOTICE_REVEALED.add(highlightId);
-                    setViewContent(v, originalText);
-                    v.setBackgroundColor(0xFFFFF3C4);
-                    v.setAlpha(0.75f);
                     v.setVisibility(View.VISIBLE);
-                    if (v instanceof TextView) ((TextView) v).setTextColor(0xFF333333);
-                    try {
-                        View root = v.getRootView();
-                        hideDuplicateByText(root, vg, originalText);
-                    } catch (Throwable ignored) {
+                    boolean shown = showRevealedOriginal(v.getRootView(), vg, originalText);
+                    if (!shown && v instanceof TextView) {
+                        applyOriginalBubble((TextView) v, originalText, noticeText.contains("你撤回"));
                     }
-                    log("toggle reveal " + highlightId);
+                    log("toggle reveal " + highlightId + " style=" + (shown ? "bubble" : "text"));
                 }
             }
         });
         if (NOTICE_REVEALED.contains(highlightId)) {
-            if (!viewText(textView).equals(originalText)) {
-                setViewContent(textView, originalText);
-            }
-            if (textView.getAlpha() != 0.75f) textView.setAlpha(0.75f);
+            boolean shown = showRevealedOriginal(textView.getRootView(), vg, originalText);
             textView.setVisibility(View.VISIBLE);
-            if (textView instanceof TextView) ((TextView) textView).setTextColor(0xFF333333);
-            textView.setBackgroundColor(0xFFFFF3C4);
-            try {
-                View root = textView.getRootView();
-                hideDuplicateByText(root, vg, originalText);
-            } catch (Throwable ignored) {
+            if (!shown && textView instanceof TextView) {
+                applyOriginalBubble((TextView) textView, originalText, noticeText.contains("你撤回"));
             }
         } else {
-            textView.setAlpha(1f);
-            textView.setVisibility(View.VISIBLE);
-            if (textView instanceof TextView) ((TextView) textView).setTextColor(0xFF888888);
-            textView.setBackgroundColor(0x00000000);
+            try {
+                hideRevealedOriginal(textView.getRootView(), vg, originalText);
+            } catch (Throwable ignored) {
+            }
+            if (textView instanceof TextView) restoreNoticeStyle((TextView) textView, noticeText);
+            else {
+                textView.setAlpha(1f);
+                textView.setVisibility(View.VISIBLE);
+                textView.setBackgroundColor(0x00000000);
+            }
         }
     }
 
@@ -1535,7 +1530,7 @@ public class MainHook implements IXposedHookLoadPackage {
             MsgCache c = new MsgCache();
             c.content = (byte[]) XposedHelpers.getObjectField(info, "content");
             c.contentType = getInt(info, "contentType");
-            c.flag = getInt(info, "flag");
+            c.flag = getInt(info, "flag") & ~0x20 & ~0x08000000;
             c.extraContent = cloneObject(XposedHelpers.getObjectField(info, "extraContent"));
             c.extras = cloneObject(XposedHelpers.getObjectField(info, "extras"));
             c.appinfo = (byte[]) XposedHelpers.getObjectField(info, "appinfo");
@@ -1689,7 +1684,7 @@ public class MainHook implements IXposedHookLoadPackage {
     private static void applyCachedMessage(Object msg, MsgCache c) {
         XposedHelpers.setObjectField(msg, "content", c.content);
         XposedHelpers.setIntField(msg, "contentType", c.contentType);
-        XposedHelpers.setIntField(msg, "flag", c.flag);
+        XposedHelpers.setIntField(msg, "flag", c.flag & ~0x20 & ~0x08000000);
         XposedHelpers.setObjectField(msg, "extraContent", cloneObject(c.extraContent));
         XposedHelpers.setObjectField(msg, "extras", cloneObject(c.extras));
         XposedHelpers.setObjectField(msg, "appinfo", c.appinfo);
@@ -1749,7 +1744,7 @@ public class MainHook implements IXposedHookLoadPackage {
             if (!revoked && content instanceof byte[] && ((byte[]) content).length > 0) return false;
             XposedHelpers.setObjectField(msg, "content", c.content);
             XposedHelpers.setIntField(msg, "contentType", c.contentType);
-            XposedHelpers.setIntField(msg, "flag", c.flag);
+            XposedHelpers.setIntField(msg, "flag", c.flag & ~0x20 & ~0x08000000);
             XposedHelpers.setObjectField(msg, "extraContent", cloneObject(c.extraContent));
             XposedHelpers.setObjectField(msg, "extras", cloneObject(c.extras));
             XposedHelpers.setObjectField(msg, "appinfo", c.appinfo);
@@ -2792,6 +2787,118 @@ public class MainHook implements IXposedHookLoadPackage {
             for (int i = 0; i < group.getChildCount(); i++) {
                 hideDuplicateByText(group.getChildAt(i), prompt, text);
             }
+        }
+    }
+
+    private static void applyOriginalBubble(TextView tv, String text, boolean outgoing) {
+        try {
+            tv.setText(text);
+            GradientDrawable g = new GradientDrawable();
+            g.setColor(0x80A9D4F5);
+            g.setCornerRadius(dp(tv.getContext(), 10));
+            tv.setBackground(g);
+            tv.setTextColor(0xFF111111);
+            tv.setAlpha(1f);
+            tv.setGravity((outgoing ? Gravity.RIGHT : Gravity.LEFT) | Gravity.CENTER_VERTICAL);
+            int ph = dp(tv.getContext(), 12);
+            int pv = dp(tv.getContext(), 8);
+            tv.setPadding(ph, pv, ph, pv);
+            ViewParent parent = tv.getParent();
+            int margin = dp(tv.getContext(), 56);
+            if (parent instanceof FrameLayout) {
+                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                        (outgoing ? Gravity.RIGHT : Gravity.LEFT) | Gravity.CENTER_VERTICAL);
+                if (outgoing) lp.rightMargin = margin; else lp.leftMargin = margin;
+                tv.setLayoutParams(lp);
+            } else if (parent instanceof LinearLayout) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                lp.gravity = (outgoing ? Gravity.RIGHT : Gravity.LEFT) | Gravity.CENTER_VERTICAL;
+                if (outgoing) lp.rightMargin = margin; else lp.leftMargin = margin;
+                tv.setLayoutParams(lp);
+            } else {
+                ViewGroup.LayoutParams lp = tv.getLayoutParams();
+                if (lp != null) {
+                    lp.width = ViewGroup.LayoutParams.WRAP_CONTENT;
+                    lp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+                    tv.setLayoutParams(lp);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void restoreNoticeStyle(TextView tv, String notice) {
+        try {
+            tv.setText(notice);
+            tv.setBackgroundColor(0x00000000);
+            tv.setAlpha(1f);
+            tv.setTextColor(0xFF888888);
+            tv.setGravity(Gravity.CENTER);
+            tv.setPadding(0, 0, 0, 0);
+            ViewParent parent = tv.getParent();
+            if (parent instanceof FrameLayout) {
+                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                lp.gravity = Gravity.CENTER;
+                tv.setLayoutParams(lp);
+            } else if (parent instanceof LinearLayout) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                lp.gravity = Gravity.CENTER;
+                tv.setLayoutParams(lp);
+            } else {
+                ViewGroup.LayoutParams lp = tv.getLayoutParams();
+                if (lp != null) {
+                    lp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+                    lp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+                    tv.setLayoutParams(lp);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static View findOriginalRow(View root, View prompt, String text) {
+        if (root == null || root == prompt) return null;
+        String cls = root.getClass().getSimpleName();
+        try {
+            if ((cls.contains("OutgoingTextItemView") || cls.contains("IncomingTextItemView"))
+                    && containsText(root, text)) {
+                return root;
+            }
+        } catch (Throwable ignored) {
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) root;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View found = findOriginalRow(group.getChildAt(i), prompt, text);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private static boolean showRevealedOriginal(View root, View prompt, String text) {
+        try {
+            View original = findOriginalRow(root, prompt, text);
+            if (original == null) return false;
+            original.setVisibility(View.VISIBLE);
+            original.setAlpha(0.5f);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static void hideRevealedOriginal(View root, View prompt, String text) {
+        try {
+            View original = findOriginalRow(root, prompt, text);
+            if (original == null) return;
+            original.setVisibility(View.GONE);
+            original.setAlpha(1f);
+        } catch (Throwable ignored) {
         }
     }
 
