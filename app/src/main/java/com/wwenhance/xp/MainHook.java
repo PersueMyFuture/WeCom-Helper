@@ -31,9 +31,12 @@ import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -62,6 +65,7 @@ public class MainHook implements IXposedHookLoadPackage {
     private static final String KEY_BLOCK_READ = "block_read_receipt";
     private static final String KEY_PC_LOGIN = "pc_auto_login";
     private static final String KEY_LOCAL_DELETE = "local_only_delete";
+    private static final String KEY_HIDDEN_MSGS = "hidden_msg_ids";
     private static final String KEY_AUTO_DOWNLOAD = "auto_download_chat_files";
     private static final String KEY_WIFI_ONLY = "auto_download_wifi_only";
     private static final String KEY_MAX_MB = "auto_download_max_mb";
@@ -132,6 +136,10 @@ public class MainHook implements IXposedHookLoadPackage {
                     return size() > 5000;
                 }
             };
+    private static final Set<Long> HIDDEN_IDS =
+            Collections.synchronizedSet(new HashSet<Long>());
+    private static final List<WeakReference<Object>> DELETE_ADAPTERS =
+            Collections.synchronizedList(new ArrayList<WeakReference<Object>>());
 
     @Override
     public void handleLoadPackage(final XC_LoadPackage.LoadPackageParam lpparam) {
@@ -188,6 +196,20 @@ public class MainHook implements IXposedHookLoadPackage {
         blockReadReceipt = prefs.getBoolean(KEY_BLOCK_READ, true);
         pcAutoLogin = prefs.getBoolean(KEY_PC_LOGIN, true);
         localOnlyDelete = prefs.getBoolean(KEY_LOCAL_DELETE, true);
+        try {
+            HIDDEN_IDS.clear();
+            Set<String> saved = prefs.getStringSet(KEY_HIDDEN_MSGS, Collections.emptySet());
+            if (saved != null) {
+                for (String s : saved) {
+                    try {
+                        HIDDEN_IDS.add(Long.parseLong(s));
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            log("load hidden ids err " + t);
+        }
         autoDownload = prefs.getBoolean(KEY_AUTO_DOWNLOAD, false);
         wifiOnly = prefs.getBoolean(KEY_WIFI_ONLY, true);
         maxFileMb = prefs.getInt(KEY_MAX_MB, 50);
@@ -475,38 +497,12 @@ public class MainHook implements IXposedHookLoadPackage {
         long convId = getLong(info, "conversationId");
         long seq = getLong(info, "seq");
         String[] keys = keys(id, remoteId, convId, seq);
-        log("handle msg id=" + id + " remote=" + remoteId + " conv=" + convId
-                + " seq=" + seq + " revoked=" + revoked + " cache=" + CACHE.size());
-        try {
-            int ct = getInt(info, "contentType");
-            byte[] raw = (byte[]) XposedHelpers.getObjectField(info, "content");
-            log("handle msg content id=" + id + " type=" + ct
-                    + " len=" + (raw == null ? 0 : raw.length) + " content=" + previewBytes(raw));
-            if (revoked) {
-                Object extras = XposedHelpers.getObjectField(info, "extras");
-                if (extras != null) {
-                    log("revoked extras id=" + id
-                            + " revokeTime=" + getInt(extras, "revokeTime")
-                            + " originalType=" + getInt(extras, "originalContenttype")
-                            + " originalContent=" + previewBytes((byte[]) XposedHelpers.getObjectField(extras, "originalContent")));
-                } else {
-                    log("revoked extras id=" + id + " null");
-                }
-                StackTraceElement[] st = new Throwable().getStackTrace();
-                StringBuilder sb = new StringBuilder();
-                for (int i = 0; i < st.length && i < 12; i++) {
-                    if (i > 0) sb.append(" <- ");
-                    sb.append(st[i].getClassName()).append('.').append(st[i].getMethodName());
-                }
-                log("revoked stack " + sb);
-            }
-        } catch (Throwable ignored) {
-        }
+        if (!revoked && find(keys) != null) return;
+        if (!revoked && id == 0 && remoteId == 0 && seq == 0) return;
 
         if (revoked) {
             MsgCache c = find(keys);
             if (c == null) {
-                log("no cache for revoked msg " + remoteId + "/" + id);
                 return;
             }
             try {
@@ -541,8 +537,10 @@ public class MainHook implements IXposedHookLoadPackage {
             if (c.content == null && c.contentType == 0) return;
             boolean isNew = find(keys) == null;
             for (String k : keys) CACHE.put(k, c);
-            if (isNew) scheduleSaveCache();
-            log("cached msg " + remoteId + "/" + id + " type=" + c.contentType + " size=" + CACHE.size());
+            if (isNew) {
+                scheduleSaveCache();
+                log("cached msg " + remoteId + "/" + id + " type=" + c.contentType + " size=" + CACHE.size());
+            }
         } catch (Throwable t) {
             log("cache err " + t);
         }
@@ -561,7 +559,6 @@ public class MainHook implements IXposedHookLoadPackage {
                 protected void beforeHookedMethod(MethodHookParam param) {
                     if (!antiRevoke) return;
                     param.setResult(null);
-                    log("suppressed markRevoked");
                 }
             });
             XC_MethodHook checkHook = new XC_MethodHook() {
@@ -942,6 +939,7 @@ public class MainHook implements IXposedHookLoadPackage {
 
     private static void hookLocalOnlyDelete() {
         if (!localOnlyDelete) return;
+        hookDeleteAdapters();
         for (String name : new String[]{
                 "com.tencent.weworklocal.foundation.logic.ConversationService",
                 "com.tencent.wework.foundation.logic.ConversationService"}) {
@@ -952,19 +950,43 @@ public class MainHook implements IXposedHookLoadPackage {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
                         if (!localOnlyDelete) return;
-                        if (param.args.length == 3 && param.args[1] instanceof Object[]) {
-                            Object service = param.thisObject;
-                            Object conversation = param.args[0];
-                            Object[] messages = (Object[]) param.args[1];
-                            for (Object msg : messages) {
-                                try {
-                                    XposedHelpers.callMethod(service, "DeleteMsg", conversation, msg);
-                                } catch (Throwable t) {
-                                    log("local delete single err " + t);
-                                }
-                            }
-                            param.setResult(null);
+                        if (param.args.length < 2) return;
+                        Object messagesArg = param.args[1];
+                        Object[] messages;
+                        if (messagesArg instanceof Object[]) {
+                            messages = (Object[]) messagesArg;
+                        } else if (param.args.length == 2) {
+                            messages = new Object[]{messagesArg};
+                        } else {
+                            return;
                         }
+                        List<Long> ids = new ArrayList<>();
+                        for (Object msg : messages) {
+                            Long id = readLongField(msg, "id");
+                            if (id != null && id != 0L) ids.add(id);
+                            Long localId = readLongField(msg, "localId");
+                            if (localId != null && localId != 0L) ids.add(localId);
+                            Long remoteId = readLongField(msg, "remoteId");
+                            if (remoteId != null && remoteId != 0L) ids.add(remoteId);
+                        }
+                        if (ids.isEmpty()) {
+                            String cls = messages.length > 0 && messages[0] != null
+                                    ? messages[0].getClass().getName() : "null";
+                            log("local delete no ids class=" + cls);
+                            return;
+                        }
+                        boolean added = addHiddenIds(ids);
+                        saveHiddenIds();
+                        filterDeleteAdapters();
+                        if (param.args.length >= 3 && param.args[2] != null) {
+                            try {
+                                XposedHelpers.callMethod(param.args[2], "onResult", 0);
+                            } catch (Throwable t) {
+                                log("local delete callback err " + t);
+                            }
+                        }
+                        param.setResult(null);
+                        log("local delete intercepted ids=" + ids + " added=" + added);
                     }
                 });
                 log("local only delete hooked " + name);
@@ -972,6 +994,146 @@ public class MainHook implements IXposedHookLoadPackage {
                 log("local delete hook err " + t);
             }
         }
+    }
+
+    private static void hookDeleteAdapters() {
+        try {
+            Class<?> adapterClass = XposedHelpers.findClassIfExists("zbg", appClassLoader);
+            if (adapterClass == null) {
+                log("delete adapter zbg missing");
+                return;
+            }
+            XposedBridge.hookAllConstructors(adapterClass, new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    Object adapter = param.thisObject;
+                    if (adapter == null) return;
+                    synchronized (DELETE_ADAPTERS) {
+                        Iterator<WeakReference<Object>> it = DELETE_ADAPTERS.iterator();
+                        while (it.hasNext()) {
+                            if (it.next().get() == null) it.remove();
+                        }
+                        DELETE_ADAPTERS.add(new WeakReference<>(adapter));
+                    }
+                }
+            });
+            XposedBridge.hookAllMethods(adapterClass, "z0", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    if (!localOnlyDelete) return;
+                    if (filterAdapter(param.thisObject)) notifyAdapter(param.thisObject);
+                }
+            });
+            log("delete adapter zbg hooked");
+        } catch (Throwable t) {
+            log("delete adapter hook err " + t);
+        }
+    }
+
+    private static void filterDeleteAdapters() {
+        Runnable task = () -> {
+            List<WeakReference<Object>> snapshot = new ArrayList<>();
+            synchronized (DELETE_ADAPTERS) {
+                snapshot.addAll(DELETE_ADAPTERS);
+            }
+            for (WeakReference<Object> ref : snapshot) {
+                Object adapter = ref.get();
+                if (adapter == null) continue;
+                if (filterAdapter(adapter)) notifyAdapter(adapter);
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            task.run();
+        } else {
+            new Handler(Looper.getMainLooper()).post(task);
+        }
+    }
+
+    private static boolean filterAdapter(Object adapter) {
+        if (adapter == null) return false;
+        boolean changed = false;
+        for (String field : new String[]{"g", "B", "t"}) {
+            try {
+                Object value = XposedHelpers.getObjectField(adapter, field);
+                if (!(value instanceof List)) continue;
+                List<?> list = (List<?>) value;
+                Iterator<?> it = list.iterator();
+                while (it.hasNext()) {
+                    Object item = it.next();
+                    Long id = readLongField(item, "id");
+                    Long localId = readLongField(item, "localId");
+                    Long remoteId = readLongField(item, "remoteId");
+                    if ((id != null && HIDDEN_IDS.contains(id))
+                            || (localId != null && HIDDEN_IDS.contains(localId))
+                            || (remoteId != null && HIDDEN_IDS.contains(remoteId))) {
+                        it.remove();
+                        changed = true;
+                        log("local delete hidden adapter item id=" + id + " localId=" + localId
+                                + " remoteId=" + remoteId + " field=" + field);
+                    }
+                }
+            } catch (Throwable t) {
+                log("filter adapter " + field + " err " + t);
+            }
+        }
+        return changed;
+    }
+
+    private static void notifyAdapter(Object adapter) {
+        try {
+            XposedHelpers.callMethod(adapter, "notifyDataSetChanged");
+        } catch (Throwable t) {
+            log("notify delete adapter err " + t);
+        }
+    }
+
+    private static boolean addHiddenIds(List<Long> ids) {
+        boolean added = false;
+        synchronized (HIDDEN_IDS) {
+            for (Long id : ids) {
+                if (HIDDEN_IDS.add(id)) added = true;
+            }
+        }
+        return added;
+    }
+
+    private static void saveHiddenIds() {
+        if (prefs == null) return;
+        try {
+            Set<String> out = new HashSet<>();
+            synchronized (HIDDEN_IDS) {
+                for (Long id : HIDDEN_IDS) out.add(String.valueOf(id));
+            }
+            prefs.edit().putStringSet(KEY_HIDDEN_MSGS, out).apply();
+        } catch (Throwable t) {
+            log("save hidden ids err " + t);
+        }
+    }
+
+    private static Long readLongField(Object obj, String field) {
+        if (obj == null) return null;
+        if (obj instanceof Number) return ((Number) obj).longValue();
+        try {
+            String getter = "get" + Character.toUpperCase(field.charAt(0)) + field.substring(1);
+            Object value = XposedHelpers.callMethod(obj, getter);
+            if (value instanceof Number) return ((Number) value).longValue();
+        } catch (Throwable ignored) {
+        }
+        try {
+            Object value = XposedHelpers.getObjectField(obj, field);
+            if (value instanceof Number) return ((Number) value).longValue();
+        } catch (Throwable ignored) {
+        }
+        for (String getter : new String[]{"getInfo", "getMessage", "getMessageID"}) {
+            try {
+                Object inner = XposedHelpers.callMethod(obj, getter);
+                if (inner == null || inner == obj) continue;
+                Long value = readLongField(inner, field);
+                if (value != null) return value;
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
     }
 
     private static void hookSettings() {
