@@ -219,7 +219,9 @@ public class MainHook implements IXposedHookLoadPackage {
         hookSuperWatermark();
         hookCdsWatermark();
         hookAntiRevoke();
-        hookRecallIntercept();
+        // Do not intercept outgoing RevokeMessage: it blocks the server request
+        // and leaves the sender UI stuck on "消息撤回中". Incoming recalls are
+        // still observed/restored by hookIncomingRecall below.
         hookIncomingRecall();
         hookRevokedUi();
         hookRevokeNotice();
