@@ -3,7 +3,9 @@ package com.wwenhance.xp;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Application;
+import android.app.Dialog;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.SharedPreferences;
 import android.graphics.Canvas;
 import android.graphics.drawable.GradientDrawable;
@@ -16,6 +18,8 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
+import android.view.Window;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -24,6 +28,7 @@ import android.widget.LinearLayout;
 import android.widget.RelativeLayout;
 import android.widget.TextView;
 import android.text.InputType;
+import android.text.TextWatcher;
 
 import java.io.File;
 import java.io.BufferedInputStream;
@@ -74,6 +79,8 @@ public class MainHook implements IXposedHookLoadPackage {
     private static final String KEY_ALIVE = "keep_alive";
     private static final String KEY_BLOCK_READ = "block_read_receipt";
     private static final String KEY_PC_LOGIN = "pc_auto_login";
+    private static final String KEY_EXITED_INFO = "exited_chat_info_clickable";
+    private static final String KEY_CHAT_INPUT = "chat_input_expand";
     private static final String KEY_LOCAL_DELETE = "local_only_delete";
     private static final String KEY_HIDDEN_MSGS = "hidden_msg_ids";
     private static final String KEY_RESTORE_DELETED = "restore_deleted_on_restart";
@@ -93,6 +100,8 @@ public class MainHook implements IXposedHookLoadPackage {
     private static volatile boolean keepAlive = true;
     private static volatile boolean blockReadReceipt = true;
     private static volatile boolean pcAutoLogin = true;
+    private static volatile boolean exitedInfoEnabled = true;
+    private static volatile boolean chatInputExpandEnabled = true;
     private static volatile boolean localOnlyDelete = true;
     private static volatile boolean restoreDeletedOnRestart = false;
     private static volatile boolean autoDownload = false;
@@ -166,6 +175,7 @@ public class MainHook implements IXposedHookLoadPackage {
 
     private static final Map<View, Integer> WM_VISIBILITY =
             Collections.synchronizedMap(new WeakHashMap<View, Integer>());
+    private static final java.util.Set<String> WM_LOGGED = new java.util.HashSet<>();
 
     private static final Map<String, MsgCache> CACHE =
             new LinkedHashMap<String, MsgCache>(256, 0.75f, true) {
@@ -221,6 +231,7 @@ public class MainHook implements IXposedHookLoadPackage {
         hookVersionSpoof();
         hookClientType();
         hookLocalOnlyDelete();
+        hookChatInput();
         startKeepAliveIfNeeded();
     }
 
@@ -238,6 +249,8 @@ public class MainHook implements IXposedHookLoadPackage {
         keepAlive = prefs.getBoolean(KEY_ALIVE, true);
         blockReadReceipt = prefs.getBoolean(KEY_BLOCK_READ, true);
         pcAutoLogin = prefs.getBoolean(KEY_PC_LOGIN, true);
+        exitedInfoEnabled = prefs.getBoolean(KEY_EXITED_INFO, true);
+        chatInputExpandEnabled = prefs.getBoolean(KEY_CHAT_INPUT, true);
         localOnlyDelete = prefs.getBoolean(KEY_LOCAL_DELETE, true);
         restoreDeletedOnRestart = prefs.getBoolean(KEY_RESTORE_DELETED, false);
         try {
@@ -291,6 +304,327 @@ public class MainHook implements IXposedHookLoadPackage {
                 + " restoreDel=" + restoreDeletedOnRestart);
     }
 
+
+    private static final Set<EditText> CHAT_INPUTS = Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+    private static final java.util.Map<EditText, TextView> CHAT_EXPAND_BUTTONS = new java.util.WeakHashMap<>();
+
+    private static Activity findActivity(Context context) {
+        Context c = context;
+        while (c instanceof ContextWrapper) {
+            if (c instanceof Activity) return (Activity) c;
+            c = ((ContextWrapper) c).getBaseContext();
+        }
+        return null;
+    }
+
+    private static void hookChatInput() {
+        try {
+            XposedHelpers.findAndHookMethod(View.class, "onAttachedToWindow", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    try {
+                        if (!(param.thisObject instanceof EditText)) return;
+                        EditText et = (EditText) param.thisObject;
+                        Activity a = findActivity(et.getContext());
+                        if (a != null && "MessageListActivity".equals(a.getClass().getSimpleName())) {
+                            setupChatInput(et);
+                        }
+                    } catch (Throwable t) {
+                        log("chat input attach err " + t);
+                    }
+                }
+            });
+            log("chat input hook installed");
+        } catch (Throwable t) {
+            log("chat input hook err " + t);
+        }
+    }
+
+    private static void scanChatInputs(Activity activity) {
+        try {
+            collectAndSetupChatInputs(activity.getWindow().getDecorView());
+        } catch (Throwable t) {
+            log("chat input scan err " + t);
+        }
+    }
+
+    private static void collectAndSetupChatInputs(View v) {
+        if (v instanceof EditText) {
+            setupChatInput((EditText) v);
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) collectAndSetupChatInputs(g.getChildAt(i));
+        }
+    }
+
+
+    private static void installExpandButton(final EditText et) {
+        try {
+            if (!chatInputExpandEnabled) return;
+            if (CHAT_EXPAND_BUTTONS.containsKey(et)) return;
+            if (!(et.getParent() instanceof FrameLayout)) return;
+            final FrameLayout parent = (FrameLayout) et.getParent();
+            final TextView expand = new TextView(et.getContext());
+            expand.setText("展开");
+            expand.setTextSize(11);
+            expand.setTextColor(0xFF07C160);
+            expand.setGravity(Gravity.CENTER);
+            expand.setPadding(10, 2, 10, 2);
+            expand.setBackgroundColor(0xE6FFFFFF);
+            expand.setVisibility(View.GONE);
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.gravity = Gravity.TOP | Gravity.END;
+            lp.topMargin = 2;
+            lp.rightMargin = 2;
+            parent.addView(expand, lp);
+            expand.bringToFront();
+            expand.setElevation(20f);
+            expand.setClickable(true);
+            expand.setFocusable(true);
+            expand.setOnTouchListener((v, event) -> { log("expand touch action=" + event.getAction()); return false; });
+            expand.setOnClickListener(v -> showFullscreenEditor(et));
+            CHAT_EXPAND_BUTTONS.put(et, expand);
+            updateExpandButton(et);
+            expand.post(() -> { int[] loc = new int[2]; expand.getLocationOnScreen(loc); log("expand geom w=" + expand.getWidth() + " h=" + expand.getHeight() + " x=" + loc[0] + " y=" + loc[1] + " vis=" + expand.getVisibility() + " elev=" + expand.getElevation()); });
+        } catch (Throwable t) {
+            log("chat input expand button err " + t);
+        }
+    }
+
+    private static void updateExpandButton(EditText et) {
+        TextView button = CHAT_EXPAND_BUTTONS.get(et);
+        if (button == null) return;
+        if (!chatInputExpandEnabled) {
+            button.setVisibility(View.GONE);
+            return;
+        }
+        int len = et.getText() == null ? 0 : et.getText().length();
+        int lines = et.getLineCount();
+        boolean longText = len >= 60 || lines >= 3;
+        button.setVisibility(longText ? View.VISIBLE : View.GONE);
+        if (longText) { try { button.bringToFront(); } catch (Throwable ignored) {} }
+    }
+
+    private static void showFullscreenEditor(final EditText source) {
+        try {
+            final Activity activity = findActivity(source.getContext());
+            if (activity == null) return;
+            final Dialog dialog = new Dialog(activity, android.R.style.Theme_DeviceDefault_Light_NoActionBar);
+            final LinearLayout root = new LinearLayout(activity);
+            root.setOrientation(LinearLayout.VERTICAL);
+            root.setBackgroundColor(0xFFFFFFFF);
+            final TextView title = new TextView(activity);
+            String chatTitle = findChatTitle(activity);
+            if (chatTitle == null || chatTitle.isEmpty()) {
+                CharSequence at = activity.getTitle();
+                chatTitle = at == null ? "" : at.toString();
+            }
+            title.setText(chatTitle);
+            title.setTextSize(16f);
+            title.setTextColor(0xFF222222);
+            title.setGravity(Gravity.CENTER_VERTICAL);
+            title.setPadding(dp(activity, 18), dp(activity, 12), dp(activity, 18), dp(activity, 12));
+            title.setSingleLine(true);
+            title.setBackgroundColor(0xFFF7F7F7);
+            title.setElevation(4f);
+            final EditText full = new EditText(activity);
+            full.setText(source.getText());
+            full.setSelection(full.getText().length());
+            full.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+            full.setSingleLine(false);
+            full.setGravity(Gravity.TOP | Gravity.START);
+            full.setBackgroundColor(0xFFFFFFFF);
+            full.setTextColor(0xFF000000);
+            full.setPadding(dp(activity, 16), dp(activity, 12), dp(activity, 16), dp(activity, 12));
+            final LinearLayout buttons = new LinearLayout(activity);
+            buttons.setOrientation(LinearLayout.HORIZONTAL);
+            buttons.setGravity(Gravity.CENTER);
+            buttons.setBackgroundColor(0xFFF7F7F7);
+            final Button back = new Button(activity);
+            back.setText("返回");
+            final Button send = new Button(activity);
+            send.setText("发送");
+            buttons.addView(back, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            buttons.addView(send, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            root.addView(title, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            root.addView(full, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            root.addView(buttons, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            dialog.setContentView(root);
+            dialog.setCanceledOnTouchOutside(false);
+            dialog.setOnShowListener(d -> {
+                Window w = dialog.getWindow();
+                if (w != null) {
+                    w.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT);
+                    w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+                }
+            });
+            back.setOnClickListener(v -> {
+                source.setText(full.getText());
+                source.setSelection(source.length());
+                dialog.dismiss();
+            });
+            send.setOnClickListener(v -> {
+                source.setText(full.getText());
+                source.setSelection(source.length());
+                dialog.dismiss();
+                source.postDelayed(() -> {
+                    try {
+                        View sendBtn = findSendButton(activity, source);
+                        if (sendBtn != null) { sendBtn.performClick(); log("fullscreen send click"); }
+                        else log("fullscreen send button not found");
+                    } catch (Throwable t) { log("fullscreen send err " + t); }
+                }, 250);
+            });
+            dialog.show();
+            full.requestFocus();
+            log("fullscreen input shown title=" + title.getText());
+        } catch (Throwable t) {
+            log("fullscreen input err " + t);
+        }
+    }
+
+    private static String findChatTitle(Activity activity) {
+        try {
+            final View decor = activity.getWindow().getDecorView();
+            final int[] loc = new int[2];
+            final int topLimit = (int) (activity.getResources().getDisplayMetrics().heightPixels * 0.12f);
+            final String[] best = {null};
+            final float[] bestSize = {0f};
+            final int[] bestY = {Integer.MAX_VALUE};
+            findChatTitleIn(decor, loc, topLimit, best, bestSize, bestY);
+            return best[0];
+        } catch (Throwable t) {
+            log("chat title err " + t);
+            return null;
+        }
+    }
+
+    private static void findChatTitleIn(View v, int[] loc, int topLimit,
+                                        String[] best, float[] bestSize, int[] bestY) {
+        if (v == null || !v.isShown()) return;
+        if (v instanceof TextView) {
+            CharSequence cs = ((TextView) v).getText();
+            if (cs != null) {
+                String s = cs.toString().trim();
+                if (s.length() > 0 && s.length() <= 40 && !s.equals("返回") && !s.equals("聊天信息")
+                        && !s.equals("更多") && !s.equals("消息") && !s.equals("设置")
+                        && !s.equals("通讯录") && !s.equals("工作台") && !s.equals("我")) {
+                    v.getLocationOnScreen(loc);
+                    if (loc[1] > 70 && loc[1] < topLimit) {
+                        float size = ((TextView) v).getTextSize();
+                        if (size > bestSize[0] || (size == bestSize[0] && loc[1] < bestY[0])) {
+                            best[0] = s;
+                            bestSize[0] = size;
+                            bestY[0] = loc[1];
+                        }
+                    }
+                }
+            }
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                findChatTitleIn(g.getChildAt(i), loc, topLimit, best, bestSize, bestY);
+            }
+        }
+    }
+
+    private static View findSendButton(Activity activity, View source) {
+        View found = findSendButtonIn(source, 0, 20);
+        if (found != null) return found;
+        return findSendButtonIn(activity.getWindow().getDecorView(), 0, 30);
+    }
+
+    private static View findSendButtonIn(View v, int depth, int maxDepth) {
+        if (v == null || depth > maxDepth) return null;
+        if (v instanceof TextView) {
+            CharSequence t = ((TextView) v).getText();
+            if (t != null && "发送".equals(t.toString().trim()) && v.isShown()) return v;
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View f = findSendButtonIn(g.getChildAt(i), depth + 1, maxDepth);
+                if (f != null) return f;
+            }
+        }
+        return null;
+    }
+
+    private static void setupChatInput(EditText et) {
+        if (!chatInputExpandEnabled) return;
+        if (et == null || !CHAT_INPUTS.add(et)) return;
+        try {
+            int type = et.getInputType();
+            et.setSingleLine(false);
+            et.setInputType(type | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+            ViewGroup.LayoutParams lp = et.getLayoutParams();
+            int lineHeight = et.getLineHeight() + et.getPaddingTop() + et.getPaddingBottom();
+            int originalHeight = (lp != null && lp.height > 0) ? Math.max(lp.height, lineHeight) : lineHeight;
+            et.setFocusable(true);
+            et.setFocusableInTouchMode(true);
+            et.setMinLines(1);
+            et.setMaxLines(6);
+            et.setMinHeight(originalHeight);
+            et.setMinimumHeight(originalHeight);
+            et.setVerticalScrollBarEnabled(true);
+            if (lp != null && lp.height != ViewGroup.LayoutParams.WRAP_CONTENT) {
+                lp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+                et.setLayoutParams(lp);
+            }
+            installExpandButton(et);
+            et.setOnTouchListener((v, event) -> {
+                if (event.getAction() == android.view.MotionEvent.ACTION_UP) {
+                    int w = et.getWidth();
+                    if (w > 0 && event.getX() > w - dp(et.getContext(), 58) && event.getY() <= dp(et.getContext(), 34)) {
+                        View b = CHAT_EXPAND_BUTTONS.get(et);
+                        if (b != null && b.getVisibility() == View.VISIBLE) { b.performClick(); return true; }
+                    }
+                }
+                return false;
+            });
+            et.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+                @Override public void afterTextChanged(android.text.Editable s) {
+                    et.post(() -> {
+                        try { updateExpandButton(et); et.requestLayout(); } catch (Throwable ignored) {}
+                    });
+                }
+            });
+            log("chat input expand setup class=" + et.getClass().getName() + " type=" + et.getInputType() + " focus=" + et.isFocusable() + "/" + et.isFocusableInTouchMode() + " minH=" + originalHeight + " lineH=" + et.getLineHeight());
+        } catch (Throwable t) {
+            log("chat input setup err " + t);
+        }
+    }
+
+    private static void applyChatInputEnabled() {
+        try {
+            java.util.List<EditText> inputs = new java.util.ArrayList<>(CHAT_INPUTS);
+            for (EditText et : inputs) {
+                if (chatInputExpandEnabled) {
+                    et.setSingleLine(false);
+                    et.setMaxLines(6);
+                    et.setVerticalScrollBarEnabled(true);
+                    updateExpandButton(et);
+                } else {
+                    TextView button = CHAT_EXPAND_BUTTONS.get(et);
+                    if (button != null) button.setVisibility(View.GONE);
+                    et.setSingleLine(true);
+                    et.setMaxLines(1);
+                    et.setVerticalScrollBarEnabled(false);
+                }
+            }
+            if (chatInputExpandEnabled && topActivity != null) {
+                Activity activity = topActivity.get();
+                if (activity != null) scanChatInputs(activity);
+            }
+        } catch (Throwable t) {
+            log("chat input toggle err " + t);
+        }
+    }
+
     private static void hookActivityResume() {
         try {
             XposedBridge.hookAllMethods(Activity.class, "onResume", new XC_MethodHook() {
@@ -299,6 +633,28 @@ public class MainHook implements IXposedHookLoadPackage {
                     Activity activity = (Activity) param.thisObject;
                     topActivity = new WeakReference<>(activity);
                     trackActivity(activity);
+                    try {
+                        if ("MessageListActivity".equals(activity.getClass().getSimpleName()) && mainHandler != null) {
+                            mainHandler.postDelayed(() -> scanChatInputs(activity), 800);
+                            mainHandler.postDelayed(() -> {
+                                if (!exitedInfoEnabled) return;
+                                try {
+                                    int id = activity.getResources().getIdentifier("jpj", "id", activity.getPackageName());
+                                    if (id != 0) {
+                                        android.view.View info = activity.findViewById(id);
+                                        if (info != null) {
+                                            info.setEnabled(true);
+                                            info.setClickable(true);
+                                            log("chat info btn enabled id=" + id + " listener=" + info.hasOnClickListeners());
+                                        }
+                                    }
+                                } catch (Throwable t) {
+                                    log("chat info enable err " + t);
+                                }
+                            }, 1000);
+                        }
+                    } catch (Throwable ignored) {
+                    }
                     if (hideWatermark) {
                         try {
                             XposedHelpers.callMethod(activity, "clearWaterMaskWindow");
@@ -334,6 +690,22 @@ public class MainHook implements IXposedHookLoadPackage {
         for (String name : WM_VIEWS) {
             final Class<?> clazz = XposedHelpers.findClassIfExists(name, appClassLoader);
             if (clazz == null) continue;
+            if (name.endsWith("WaterMaskRelativeLayout")) {
+                try {
+                    XposedBridge.hookAllMethods(clazz, "setTextWaterMaskSeq", new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            try {
+                                if (hideWatermark) XposedHelpers.setObjectField(param.thisObject, "g", null);
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    });
+                    log("wm layout draw preserved " + name);
+                } catch (Throwable ignored) {
+                }
+                continue;
+            }
             for (String method : new String[]{"onDraw", "draw", "dispatchDraw"}) {
                 try {
                     XposedBridge.hookAllMethods(clazz, method, new XC_MethodHook() {
@@ -361,9 +733,22 @@ public class MainHook implements IXposedHookLoadPackage {
     private static void applyWatermarkVisibility(View root, boolean hide) {
         if (root == null) return;
         String name = root.getClass().getName();
-        if (name.contains(".WaterMask") || name.contains("HiddenWaterMask")
-                || name.contains(".WaterMark")) {
+        if (name.endsWith("WaterMaskRelativeLayout") && root instanceof ViewGroup) {
+            try {
+                StringBuilder sb = new StringBuilder();
+                ViewGroup wg = (ViewGroup) root;
+                for (int i = 0; i < Math.min(8, wg.getChildCount()); i++) {
+                    if (i > 0) sb.append(',');
+                    sb.append(wg.getChildAt(i).getClass().getSimpleName());
+                }
+                if (WM_LOGGED.add("layout_children")) log("wm layout children " + sb);
+            } catch (Throwable ignored) {
+            }
+        }
+        if (!name.endsWith("WaterMaskRelativeLayout") && (name.contains(".WaterMask") || name.contains("HiddenWaterMask")
+                || name.contains(".WaterMark"))) {
             if (hide) {
+                if (!WM_LOGGED.contains(name)) { WM_LOGGED.add(name); log("wm hide " + name); }
                 if (!WM_VISIBILITY.containsKey(root)) WM_VISIBILITY.put(root, root.getVisibility());
                 if (root.getVisibility() != View.GONE) root.setVisibility(View.GONE);
             } else {
@@ -777,10 +1162,11 @@ public class MainHook implements IXposedHookLoadPackage {
             c.appinfo = (byte[]) XposedHelpers.getObjectField(info, "appinfo");
             c.url = (String) XposedHelpers.getObjectField(info, "url");
             c.id = id;
-            c.remoteId = remoteId;
-            c.convId = convId;
-            c.seq = seq;
-            c.sendTime = getLong(info, "sendTime");
+                c.remoteId = remoteId;
+                c.convId = convId;
+                c.seq = seq;
+                c.sendTime = getLong(info, "sendTime");
+            c.senderId = getLong(info, "sender");
             if (c.content == null && c.contentType == 0) return;
             boolean isNew = find(keys) == null;
             synchronized (CACHE) {
@@ -796,18 +1182,26 @@ public class MainHook implements IXposedHookLoadPackage {
     }
 
     private static void maybeAutoDownload(Object info) {
+        maybeAutoDownload(info, false);
+    }
+
+    private static void maybeAutoDownload(Object info, boolean fromView) {
         String key = null;
         try {
             if (info == null || !autoDownload) return;
             if (XposedHelpers.getBooleanField(info, "dbMsgRevoked")) return;
-            if (getInt(info, "contentType") != 15) return;
+            int contentType = getInt(info, "contentType");
+            if (contentType != 15 && contentType != 48 && contentType != 17) return;
             long id = getLong(info, "id");
             long remoteId = getLong(info, "remoteId");
             long seq = getLong(info, "seq");
             if (id == 0 && remoteId == 0 && seq == 0) return;
             long convId = getLong(info, "conversationId");
             long sendTime = getLong(info, "sendTime");
-            if (sendTime <= 0) return;
+            if (sendTime <= 0) {
+                if (!fromView) return;
+                sendTime = System.currentTimeMillis();
+            }
             if (sendTime < 100000000000L) sendTime *= 1000L;
             long cutoff = System.currentTimeMillis() - autoDownloadDays * 24L * 3600L * 1000L;
             if (sendTime < cutoff) return;
@@ -821,9 +1215,11 @@ public class MainHook implements IXposedHookLoadPackage {
             final String fk = key;
             final byte[] fc = content;
             final long fid = id;
+            final int fct = contentType;
             DOWNLOAD_IO.execute(() -> {
                 try {
-                    downloadFileMessage(fc, fk, fid);
+                    if (fct == 15) downloadFileMessage(fc, fk, fid);
+                    else downloadMediaMessage(fc, fk, fid, fct);
                 } catch (Throwable t) {
                     log("autodl err " + t);
                 } finally {
@@ -888,8 +1284,9 @@ public class MainHook implements IXposedHookLoadPackage {
             if (out.exists()) out = new File(dir, msgId + "_" + safeFileName(fileName));
             String savePath = out.getAbsolutePath();
             String tag = "autodl/" + msgId;
-            Object downloadCb = newCallback(
-                    "com.tencent.weworklocal.foundation.callback.IWWFileDownloadCallback", tag);
+            byte[] mediaKey = protoBytes(content, 8);
+            Object downloadCb = newMediaCallback(
+                    "com.tencent.weworklocal.foundation.callback.IWWFileDownloadCallback", tag, out, mediaKey);
             Object progressCb = newCallback(
                     "com.tencent.wework.foundation.api.callback.IFtnProgressCallback", tag + "/progress");
             Class<?> p69Class = Class.forName("p69", false, appClassLoader);
@@ -908,6 +1305,145 @@ public class MainHook implements IXposedHookLoadPackage {
         } catch (Throwable t) {
             log("autodl call err " + t);
         }
+    }
+
+    private static void downloadMediaMessage(byte[] content, String key, long msgId, int contentType) {
+        try {
+            String fileId = contentType == 48 ? protoString(content, 1) : protoString(content, 2);
+            String fileName = contentType == 48 ? protoString(content, 2) : protoString(content, 20);
+            long size = contentType == 48 ? protoLong(content, 4) : protoLong(content, 3);
+            if (fileName.isEmpty()) {
+                String path = protoString(content, 1);
+                int slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+                fileName = slash >= 0 ? path.substring(slash + 1) : path;
+            }
+            if (fileName.isEmpty()) fileName = (contentType == 48 ? "image_" : "video_") + msgId;
+            if (fileId.isEmpty()) {
+                log("autodl media no-fileid " + contentType + " " + fileName);
+                return;
+            }
+            if (size > 0 && size > maxFileMb * 1024L * 1024L) {
+                log("autodl skip big " + size + " " + fileName);
+                DL_DONE.add(key);
+                return;
+            }
+            if (wifiOnly && !isWifiConnected()) {
+                log("autodl skip no-wifi " + fileName);
+                return;
+            }
+            File dir = new File(appContext.getFilesDir(), "autodl");
+            if (!dir.exists()) dir.mkdirs();
+            File out = new File(dir, safeFileName(fileName));
+            if (out.exists() && size > 0 && out.length() == size) {
+                log("autodl exists " + out.getAbsolutePath());
+                DL_DONE.add(key);
+                return;
+            }
+            if (out.exists()) out = new File(dir, msgId + "_" + safeFileName(fileName));
+            String savePath = out.getAbsolutePath();
+            String tag = "autodl/" + msgId;
+            byte[] mediaKey = protoBytes(content, 8);
+            byte[] mediaEncrypt = protoBytes(content, contentType == 48 ? 10 : 9);
+            Object downloadCb = newMediaCallback(
+                    "com.tencent.weworklocal.foundation.callback.IWWFileDownloadCallback", tag, out, mediaKey);
+            Object progressCb = newCallback(
+                    "com.tencent.wework.foundation.api.callback.IFtnProgressCallback", tag + "/progress");
+            Class<?> p69Class = Class.forName("p69", false, appClassLoader);
+            Object p69 = XposedHelpers.callStaticMethod(p69Class, "O");
+            byte[] empty = new byte[0];
+            XposedHelpers.callMethod(p69, "p", fileId, mediaKey, 0, size,
+                    savePath, mediaEncrypt, empty, empty, downloadCb, progressCb);
+            log("autodl media start " + contentType + " " + fileId + " " + size + " -> " + savePath);
+            DL_DONE.add(key);
+            if (DL_DONE.size() > 2000) DL_DONE.clear();
+        } catch (Throwable t) {
+            log("autodl media err " + t);
+        }
+    }
+
+    private static String protoString(byte[] data, int wanted) {
+        try {
+            int i = 0;
+            while (i < data.length) {
+                int tag = 0, shift = 0, b;
+                do { b = data[i++] & 255; tag |= (b & 127) << shift; shift += 7; } while ((b & 128) != 0 && i < data.length);
+                int field = tag >>> 3, wire = tag & 7;
+                if (wire == 0) {
+                    do { b = data[i++] & 255; } while ((b & 128) != 0 && i < data.length);
+                } else if (wire == 2) {
+                    int len = 0; shift = 0;
+                    do { b = data[i++] & 255; len |= (b & 127) << shift; shift += 7; } while ((b & 128) != 0 && i < data.length);
+                    if (len < 0 || i + len > data.length) return "";
+                    if (field == wanted) return bytesToString(java.util.Arrays.copyOfRange(data, i, i + len));
+                    i += len;
+                } else if (wire == 5) {
+                    i += 4;
+                } else if (wire == 1) {
+                    i += 8;
+                } else {
+                    return "";
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return "";
+    }
+
+    private static byte[] protoBytes(byte[] data, int wanted) {
+        try {
+            int i = 0;
+            while (i < data.length) {
+                int tag = 0, shift = 0, b;
+                do { b = data[i++] & 255; tag |= (b & 127) << shift; shift += 7; } while ((b & 128) != 0 && i < data.length);
+                int field = tag >>> 3, wire = tag & 7;
+                if (wire == 0) {
+                    do { b = data[i++] & 255; } while ((b & 128) != 0 && i < data.length);
+                } else if (wire == 2) {
+                    int len = 0; shift = 0;
+                    do { b = data[i++] & 255; len |= (b & 127) << shift; shift += 7; } while ((b & 128) != 0 && i < data.length);
+                    if (len < 0 || i + len > data.length) return new byte[0];
+                    if (field == wanted) return java.util.Arrays.copyOfRange(data, i, i + len);
+                    i += len;
+                } else if (wire == 5) {
+                    i += 4;
+                } else if (wire == 1) {
+                    i += 8;
+                } else {
+                    return new byte[0];
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return new byte[0];
+    }
+
+    private static long protoLong(byte[] data, int wanted) {
+        try {
+            int i = 0;
+            while (i < data.length) {
+                int tag = 0, shift = 0, b;
+                do { b = data[i++] & 255; tag |= (b & 127) << shift; shift += 7; } while ((b & 128) != 0 && i < data.length);
+                int field = tag >>> 3, wire = tag & 7;
+                if (wire == 0) {
+                    long v = 0; shift = 0;
+                    do { b = data[i++] & 255; v |= (long) (b & 127) << shift; shift += 7; } while ((b & 128) != 0 && i < data.length);
+                    if (field == wanted) return v;
+                } else if (wire == 2) {
+                    int len = 0; shift = 0;
+                    do { b = data[i++] & 255; len |= (b & 127) << shift; shift += 7; } while ((b & 128) != 0 && i < data.length);
+                    if (len < 0 || i + len > data.length) return 0;
+                    i += len;
+                } else if (wire == 5) {
+                    i += 4;
+                } else if (wire == 1) {
+                    i += 8;
+                } else {
+                    return 0;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0;
     }
 
     private static Object newCallback(String interfaceName, final String tag) {
@@ -940,6 +1476,79 @@ public class MainHook implements IXposedHookLoadPackage {
         } catch (Throwable t) {
             log("autodl proxy err " + interfaceName + " " + t);
             return null;
+        }
+    }
+
+    private static Object newMediaCallback(String interfaceName, final String tag,
+                                           final File out, final byte[] key) {
+        try {
+            Class<?> iface = Class.forName(interfaceName, false, appClassLoader);
+            return Proxy.newProxyInstance(iface.getClassLoader(), new Class<?>[]{iface},
+                    new InvocationHandler() {
+                        @Override
+                        public Object invoke(Object proxy, Method method, Object[] args) {
+                            String name = method.getName();
+                            if ("toString".equals(name)) return tag;
+                            if ("hashCode".equals(name)) return System.identityHashCode(proxy);
+                            if ("equals".equals(name)) return proxy == (args != null && args.length > 0 ? args[0] : null);
+                            String lower = name.toLowerCase();
+                            if (lower.contains("result") || lower.contains("complete")) {
+                                try { decryptMediaFile(out, key); } catch (Throwable t) { log("decrypt err " + t); }
+                            }
+                            if (!lower.contains("progress")) log(tag + " cb " + name + (args == null ? "" : " args=" + args.length));
+                            Class<?> rt = method.getReturnType();
+                            if (rt == boolean.class) return false;
+                            if (rt == int.class) return 0;
+                            if (rt == long.class) return 0L;
+                            if (rt == float.class) return 0f;
+                            if (rt == double.class) return 0d;
+                            if (rt == short.class) return (short) 0;
+                            if (rt == byte.class) return (byte) 0;
+                            if (rt == char.class) return (char) 0;
+                            return null;
+                        }
+                    });
+        } catch (Throwable t) {
+            log("autodl media proxy err " + interfaceName + " " + t);
+            return null;
+        }
+    }
+
+    private static void decryptMediaFile(File file, byte[] key) throws Exception {
+        if (file == null || !file.exists() || key == null || key.length != 16) return;
+        byte[] head = new byte[8];
+        try (java.io.FileInputStream in = new java.io.FileInputStream(file)) {
+            if (in.read(head) < 8) return;
+        }
+        if ((head[0] & 255) == 0x89 && head[1] == 'P' && head[2] == 'N' && head[3] == 'G'
+                && head[4] == '\r' && head[5] == '\n' && head[6] == 0x1a && head[7] == '\n') return;
+        if ((head[0] & 255) == 0xFF && (head[1] & 255) == 0xD8 && (head[2] & 255) == 0xFF) return;
+        if (head[0] == 'G' && head[1] == 'I' && head[2] == 'F' && head[3] == '8') return;
+        if (head[0] == 'B' && head[1] == 'M') return;
+        if (head[0] == 'R' && head[1] == 'I' && head[2] == 'F' && head[3] == 'F') return;
+        if (head[4] == 'f' && head[5] == 't' && head[6] == 'y' && head[7] == 'p') return;
+        File tmp = new File(file.getParentFile(), file.getName() + ".dec");
+        try {
+            javax.crypto.Cipher cipher = javax.crypto.Cipher.getInstance("AES/CBC/PKCS5Padding");
+            javax.crypto.spec.SecretKeySpec sk = new javax.crypto.spec.SecretKeySpec(key, "AES");
+            cipher.init(javax.crypto.Cipher.DECRYPT_MODE, sk, new javax.crypto.spec.IvParameterSpec(key));
+            try (java.io.InputStream in = new java.io.FileInputStream(file);
+                 java.io.OutputStream out = new java.io.FileOutputStream(tmp)) {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(cipher.update(buf, 0, n));
+                byte[] last = cipher.doFinal();
+                if (last != null) out.write(last);
+            }
+            if (tmp.length() > 0) {
+                if (!file.delete() || !tmp.renameTo(file)) {
+                    log("decrypt rename failed " + file);
+                } else {
+                    log("decrypt ok " + file.getName() + " " + file.length());
+                }
+            }
+        } finally {
+            if (tmp.exists()) tmp.delete();
         }
     }
 
@@ -1045,6 +1654,7 @@ public class MainHook implements IXposedHookLoadPackage {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     if (param.thisObject instanceof View) {
+                        maybeAutoDownloadFromView((View) param.thisObject);
                         maybeAddRestoredNotice((View) param.thisObject);
                     }
                 }
@@ -1090,6 +1700,8 @@ public class MainHook implements IXposedHookLoadPackage {
             }
             long viewId = getLong(view, "y");
             long viewRemote = getLong(view, "v");
+            String rowClassName = view.getClass().getSimpleName();
+            if (rowClassName.contains("InfoItemView")) return;
             long matchId = remoteId != 0 ? remoteId : viewRemote;
             long matchLocal = id != 0 ? id : viewId;
             boolean revoked = (remoteId != 0 && RESTORED_REVOKED.contains(remoteId))
@@ -1112,6 +1724,9 @@ public class MainHook implements IXposedHookLoadPackage {
                         + " view=" + view.getClass().getName());
             }
             String viewName = view.getClass().getSimpleName();
+            if (!viewName.contains("Revoked")) {
+                rememberSender(view, item, raw, matchId, matchLocal);
+            }
             if (!revoked && (viewName.contains("Revoked"))
                     && (matchId != 0 || matchLocal != 0)) {
                 revoked = true;
@@ -1119,16 +1734,6 @@ public class MainHook implements IXposedHookLoadPackage {
             if (revoked && viewName.contains("Revoked")) {
                 if (matchId != 0) NATIVE_PROMPT_IDS.add(matchId);
                 if (matchLocal != 0) NATIVE_PROMPT_IDS.add(matchLocal);
-                boolean hasOriginal = false;
-                try {
-                    hasOriginal = !cachedMessageText(matchId, matchLocal).isEmpty();
-                } catch (Throwable ignored) {
-                }
-                if (hasOriginal) {
-                    log("hide prompt row " + matchId + "/" + matchLocal);
-                    vg.setVisibility(View.GONE);
-                    return;
-                }
                 applyNativeNoticeRow(vg, item, raw, matchId, matchLocal);
                 return;
             }
@@ -1208,6 +1813,149 @@ public class MainHook implements IXposedHookLoadPackage {
         }
     }
 
+    private static volatile long SELF_ID = 0L;
+
+    private static String findSenderNameById(long senderId) {
+        if (senderId == 0) return null;
+        synchronized (CACHE) {
+            for (MsgCache c : CACHE.values()) {
+                if (c != null && c.senderId == senderId && c.senderName != null
+                        && !c.senderName.isEmpty()) return c.senderName;
+            }
+        }
+        return null;
+    }
+
+    private static void rememberSender(View view, Object item, Object raw, long matchId, long matchLocal) {
+        try {
+            long senderId = 0;
+            String senderName = null;
+            if (raw != null) senderId = getLong(raw, "sender");
+            String viewName = view != null ? view.getClass().getSimpleName() : "";
+            if (item != null) {
+                if (senderId == 0) {
+                    try {
+                        Object s = XposedHelpers.callMethod(item, "getSenderId");
+                        if (s instanceof Number) senderId = ((Number) s).longValue();
+                    } catch (Throwable ignored) {
+                    }
+                }
+                for (String method : new String[]{"getSenderName", "getMessageItemName", "getName"}) {
+                    try {
+                        Object n = XposedHelpers.callMethod(item, method);
+                        if (n instanceof String && !((String) n).isEmpty()) {
+                            senderName = (String) n;
+                            break;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            if (view != null) {
+                if (senderId == 0) {
+                    for (String method : new String[]{"getSenderId"}) {
+                        try {
+                            Object s = XposedHelpers.callMethod(view, method);
+                            if (s instanceof Number) senderId = ((Number) s).longValue();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+                if (senderName == null || senderName.isEmpty()) {
+                    for (String method : new String[]{"getSenderName", "getMessageItemName", "getName"}) {
+                        try {
+                            Object n = XposedHelpers.callMethod(view, method);
+                            if (n instanceof String && !((String) n).isEmpty()) {
+                                senderName = (String) n;
+                                break;
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+                if (senderName == null || senderName.isEmpty()) {
+                    try {
+                        Object tv = XposedHelpers.callMethod(view, "getSenderNameView");
+                        if (tv instanceof android.widget.TextView) {
+                            CharSequence cs = ((android.widget.TextView) tv).getText();
+                            if (cs != null && cs.length() > 0) senderName = cs.toString();
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (senderName == null || senderName.isEmpty()) {
+                    senderName = findNameInView(view);
+                }
+            }
+            if (senderId != 0 && viewName.contains("Outgoing")) SELF_ID = senderId;
+            log("remember sender view=" + viewName + " id=" + senderId + " name=" + senderName);
+            if (senderId == 0 && senderName == null) return;
+            boolean changed = false;
+            synchronized (CACHE) {
+                for (MsgCache c : CACHE.values()) {
+                    if (c == null) continue;
+                    if ((matchId != 0 && (c.remoteId == matchId || c.id == matchId))
+                            || (matchLocal != 0 && (c.id == matchLocal || c.remoteId == matchLocal))) {
+                        if (senderId != 0 && c.senderId == 0) {
+                            c.senderId = senderId;
+                            changed = true;
+                        }
+                        if (senderName != null && !senderName.isEmpty()
+                                && (c.senderName == null || !senderName.equals(c.senderName))) {
+                            c.senderName = senderName;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if (changed) scheduleSaveCache();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static String findNameInView(View view) {
+        try {
+            java.util.List<String> texts = new java.util.ArrayList<>();
+            collectViewTexts(view, texts);
+            StringBuilder all = new StringBuilder();
+            for (String s : texts) all.append(s).append("|");
+            log("remember texts " + view.getClass().getSimpleName() + " [" + all + "]");
+            for (String raw : texts) {
+                if (raw == null) continue;
+                String s = raw.trim();
+                if (s.isEmpty() || s.length() > 16) continue;
+                if (s.matches("[0-9:：/\\-.\\s]+")) continue;
+                if (s.equals("已读") || s.equals("未读") || s.equals("发送中")
+                        || s.equals("正在输入") || s.contains("撤回")) continue;
+                return s;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static void collectViewTexts(View v, java.util.List<String> out) {
+        if (v == null || out.size() > 40) return;
+        if (v instanceof android.widget.TextView) {
+            CharSequence cs = ((android.widget.TextView) v).getText();
+            if (cs != null) out.add(cs.toString());
+        }
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) collectViewTexts(g.getChildAt(i), out);
+        }
+    }
+
+    private static void maybeAutoDownloadFromView(View view) {
+        if (!autoDownload) return;
+        try {
+            Object item = XposedHelpers.callMethod(view, "getMessageItem");
+            Object raw = item != null ? XposedHelpers.getObjectField(item, "t2") : null;
+            if (raw != null) maybeAutoDownload(raw, true);
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static void applyNativeNoticeRow(ViewGroup vg, Object item, Object raw,
                                              long matchId, long matchLocal) {
         try {
@@ -1233,13 +1981,6 @@ public class MainHook implements IXposedHookLoadPackage {
         if (target == null) return;
         final View textView = target;
         final long highlightId = matchId != 0 ? matchId : matchLocal;
-        hideDuplicateRows(vg, matchId, matchLocal);
-        try {
-            View root = vg;
-            while (root.getParent() instanceof View) root = (View) root.getParent();
-            hideDuplicateInTree(root, vg, matchId, matchLocal);
-        } catch (Throwable ignored) {
-        }
         String notice = noticeText(vg.getContext(), item, raw, matchId, matchLocal);
         if (notice == null || notice.trim().isEmpty()) notice = "你撤回了一条消息";
         String original = cachedMessageText(matchId, matchLocal);
@@ -1371,6 +2112,26 @@ public class MainHook implements IXposedHookLoadPackage {
             }
         }
         return null;
+    }
+
+    private static void dumpClickableViews(View view, int depth) {
+        if (view == null || depth > 14) return;
+        if (view.isClickable() || !view.isEnabled() || view.getContentDescription() != null) {
+            String id = "";
+            try {
+                if (view.getId() != View.NO_ID) id = view.getResources().getResourceEntryName(view.getId());
+            } catch (Throwable ignored) {
+            }
+            log("click " + view.getClass().getSimpleName() + " id=" + id
+                    + " click=" + view.isClickable() + " enabled=" + view.isEnabled()
+                    + " vis=" + view.getVisibility() + " w=" + view.getWidth() + " h=" + view.getHeight()
+                    + " desc=" + view.getContentDescription()
+                    + (view instanceof TextView ? " text=" + ((TextView) view).getText() : ""));
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) dumpClickableViews(group.getChildAt(i), depth + 1);
+        }
     }
 
     private static void dumpViewTree(View view, int depth) {
@@ -1526,7 +2287,14 @@ public class MainHook implements IXposedHookLoadPackage {
             long seq = getLong(info, "seq");
             String[] keys = keys(id, remoteId, convId, seq);
             MsgCache existing = find(keys);
-            if (existing != null && existing.content != null) return;
+            long senderId = getLong(info, "sender");
+            if (existing != null && existing.content != null) {
+                if (senderId != 0 && existing.senderId == 0) {
+                    existing.senderId = senderId;
+                    scheduleSaveCache();
+                }
+                return;
+            }
             MsgCache c = new MsgCache();
             c.content = (byte[]) XposedHelpers.getObjectField(info, "content");
             c.contentType = getInt(info, "contentType");
@@ -1540,6 +2308,7 @@ public class MainHook implements IXposedHookLoadPackage {
             c.convId = convId;
             c.seq = seq;
             c.sendTime = getLong(info, "sendTime");
+            c.senderId = senderId;
             if (c.content == null && c.contentType == 0) return;
             boolean isNew = find(keys) == null;
             synchronized (CACHE) {
@@ -1554,35 +2323,55 @@ public class MainHook implements IXposedHookLoadPackage {
         }
     }
 
-    private static String buildOriginalRecallText(Context ctx, Object item) {
+    private static String buildOriginalRecallText(Context ctx, Object item, Object raw,
+                                                  long matchId, long matchLocal) {
         String name = "你";
         try {
             long senderId = 0;
+            String senderName = null;
+            if (raw != null) senderId = getLong(raw, "sender");
             if (item != null) {
-                Object sender = XposedHelpers.callMethod(item, "getSenderId");
-                if (sender instanceof Number) {
-                    senderId = ((Number) sender).longValue();
+                if (senderId == 0) {
+                    try {
+                        Object sender = XposedHelpers.callMethod(item, "getSenderId");
+                        if (sender instanceof Number) senderId = ((Number) sender).longValue();
+                    } catch (Throwable ignored) {
+                    }
+                }
+                try {
+                    Object n = XposedHelpers.callMethod(item, "getSenderName");
+                    if (n instanceof String) senderName = (String) n;
+                } catch (Throwable ignored) {
                 }
             }
-            long me = 0;
+            MsgCache cached = find(new String[]{"r:" + matchId, "i:" + matchLocal});
+            if (cached != null) {
+                if (cached.senderId != 0) senderId = cached.senderId;
+                if (cached.senderName != null && !cached.senderName.isEmpty()) {
+                    senderName = cached.senderName;
+                }
+            }
+            if (senderName == null || senderName.isEmpty()) {
+                senderName = findSenderNameById(senderId);
+            }
+            long me = SELF_ID;
             try {
                 Class<?> qza = Class.forName("qza");
                 Object account = XposedHelpers.callStaticMethod(qza, "a");
                 Object uid = XposedHelpers.callMethod(account, "getLoginUserId");
-                if (uid instanceof Number) {
+                if (uid instanceof Number && ((Number) uid).longValue() != 0) {
                     me = ((Number) uid).longValue();
+                } else if (uid != null && !String.valueOf(uid).isEmpty()) {
+                    try {
+                        long parsed = Long.parseLong(String.valueOf(uid));
+                        if (parsed != 0) me = parsed;
+                    } catch (Throwable ignored) {}
                 }
             } catch (Throwable ignored) {
             }
-            if (me != 0 && senderId != 0 && senderId != me) {
-                String senderName = null;
-                try {
-                    Object n = XposedHelpers.callMethod(item, "getSenderName");
-                    if (n instanceof String) {
-                        senderName = (String) n;
-                    }
-                } catch (Throwable ignored) {
-                }
+            log("recall sender id=" + senderId + " me=" + me + " name=" + senderName
+                    + " cached=" + (cached != null ? cached.senderName : null));
+            if (senderId != 0 && (me == 0 || senderId != me)) {
                 name = (senderName != null && !senderName.isEmpty()) ? senderName : "对方";
             }
         } catch (Throwable ignored) {
@@ -1597,7 +2386,7 @@ public class MainHook implements IXposedHookLoadPackage {
 
     private static String noticeText(Context ctx, Object item, Object raw,
                                      long matchId, long matchLocal) {
-        String text = buildOriginalRecallText(ctx, item);
+        String text = buildOriginalRecallText(ctx, item, raw, matchId, matchLocal);
         long sendTime = raw != null ? getLong(raw, "sendTime") : 0L;
         if (sendTime == 0L) {
             try {
@@ -1607,7 +2396,7 @@ public class MainHook implements IXposedHookLoadPackage {
             }
         }
         String ts = formatSendTime(sendTime);
-        if (!ts.isEmpty()) text = text + "  " + ts;
+        if (!ts.isEmpty()) text = ts + "\n" + text;
         return text;
     }
 
@@ -1615,8 +2404,17 @@ public class MainHook implements IXposedHookLoadPackage {
         if (t <= 0L) return "";
         if (t < 100000000000L) t *= 1000L;
         try {
+            java.util.Calendar msg = java.util.Calendar.getInstance();
+            msg.setTimeInMillis(t);
+            java.util.Calendar now = java.util.Calendar.getInstance();
+            java.text.SimpleDateFormat hm = new java.text.SimpleDateFormat(
+                    "H:mm", java.util.Locale.getDefault());
+            boolean sameYear = msg.get(java.util.Calendar.YEAR) == now.get(java.util.Calendar.YEAR);
+            int dayDiff = now.get(java.util.Calendar.DAY_OF_YEAR) - msg.get(java.util.Calendar.DAY_OF_YEAR);
+            if (sameYear && dayDiff == 0) return hm.format(msg.getTime());
+            if (sameYear && dayDiff == 1) return "昨天 " + hm.format(msg.getTime());
             return new java.text.SimpleDateFormat("MM-dd HH:mm",
-                    java.util.Locale.getDefault()).format(new java.util.Date(t));
+                    java.util.Locale.getDefault()).format(msg.getTime());
         } catch (Throwable ignored) {
             return "";
         }
@@ -1781,8 +2579,17 @@ public class MainHook implements IXposedHookLoadPackage {
 
     private static long getLong(Object info, String field) {
         try {
-            return XposedHelpers.getLongField(info, field);
+            Object v = XposedHelpers.getObjectField(info, field);
+            if (v instanceof Number) return ((Number) v).longValue();
         } catch (Throwable t) {
+        }
+        try {
+            return XposedHelpers.getLongField(info, field);
+        } catch (Throwable ignored) {
+        }
+        try {
+            return XposedHelpers.getIntField(info, field);
+        } catch (Throwable ignored) {
             return 0;
         }
     }
@@ -2365,12 +3172,11 @@ public class MainHook implements IXposedHookLoadPackage {
                         "com.tencent.wework.common.views.CommonItemView", appClassLoader);
                 row = (View) XposedHelpers.newInstance(civ, activity);
                 XposedHelpers.callMethod(row, "setTitle", "增强设置");
-                XposedHelpers.callMethod(row, "setContentInfo", "已读 / 防撤回 / 水印 / 电脑登录 / 下载 / 云控 / 版本");
                 XposedHelpers.callMethod(row, "setDefaultNextButton");
             } catch (Throwable t) {
                 log("CommonItemView fallback " + t);
                 TextView tv = new TextView(activity);
-                tv.setText("增强设置：已读 / 防撤回 / 水印 / 电脑登录 / 下载 / 云控 / 版本");
+                tv.setText("增强设置");
                 tv.setTextSize(16);
                 tv.setPadding(dp(activity, 24), dp(activity, 18), dp(activity, 24), dp(activity, 18));
                 tv.setBackgroundColor(0xFFFFFFFF);
@@ -2469,6 +3275,16 @@ public class MainHook implements IXposedHookLoadPackage {
         pc.setText("自动允许电脑登录");
         pc.setChecked(sp.getBoolean(KEY_PC_LOGIN, true));
         box.addView(pc);
+
+        final CheckBox exitedInfo = new CheckBox(activity);
+        exitedInfo.setText("退群后仍可查看聊天信息");
+        exitedInfo.setChecked(sp.getBoolean(KEY_EXITED_INFO, true));
+        box.addView(exitedInfo);
+
+        final CheckBox chatInput = new CheckBox(activity);
+        chatInput.setText("聊天输入框长文本展开");
+        chatInput.setChecked(sp.getBoolean(KEY_CHAT_INPUT, true));
+        box.addView(chatInput);
 
         final CheckBox localDel = new CheckBox(activity);
         localDel.setText("删除消息仅本地生效");
@@ -2572,6 +3388,15 @@ public class MainHook implements IXposedHookLoadPackage {
         pc.setOnCheckedChangeListener((buttonView, isChecked) -> {
             pcAutoLogin = isChecked;
             sp.edit().putBoolean(KEY_PC_LOGIN, isChecked).apply();
+        });
+        exitedInfo.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            exitedInfoEnabled = isChecked;
+            sp.edit().putBoolean(KEY_EXITED_INFO, isChecked).apply();
+        });
+        chatInput.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            chatInputExpandEnabled = isChecked;
+            sp.edit().putBoolean(KEY_CHAT_INPUT, isChecked).apply();
+            applyChatInputEnabled();
         });
         localDel.setOnCheckedChangeListener((buttonView, isChecked) -> {
             localOnlyDelete = isChecked;
@@ -2709,29 +3534,6 @@ public class MainHook implements IXposedHookLoadPackage {
         });
     }
 
-    private static void hideDuplicateRows(View prompt, long remoteId, long localId) {
-        try {
-            View child = prompt;
-            for (int depth = 0; depth < 8; depth++) {
-                ViewParent parent = child.getParent();
-                if (!(parent instanceof ViewGroup)) break;
-                ViewGroup group = (ViewGroup) parent;
-                for (int i = 0; i < group.getChildCount(); i++) {
-                    View c = group.getChildAt(i);
-                    if (containsView(c, prompt)) continue;
-                    if (containsMessage(c, remoteId, localId)) {
-                        if (c.getVisibility() != View.GONE) {
-                            c.setVisibility(View.GONE);
-                            log("hide duplicate row " + c.getClass().getSimpleName());
-                        }
-                    }
-                }
-                child = group;
-            }
-        } catch (Throwable ignored) {
-        }
-    }
-
     private static boolean containsView(View root, View target) {
         if (root == target) return true;
         if (root instanceof ViewGroup) {
@@ -2744,16 +3546,20 @@ public class MainHook implements IXposedHookLoadPackage {
     }
 
     private static boolean containsMessage(View root, long remoteId, long localId) {
+        return containsMessage(root, remoteId, localId, 0);
+    }
+
+    private static boolean containsMessage(View root, long remoteId, long localId, int depth) {
         long cv = getLong(root, "v");
         long cy = getLong(root, "y");
         if ((remoteId != 0 && (cv == remoteId || cy == remoteId))
                 || (localId != 0 && (cv == localId || cy == localId))) {
             return true;
         }
-        if (root instanceof ViewGroup) {
+        if (depth < 3 && root instanceof ViewGroup) {
             ViewGroup group = (ViewGroup) root;
             for (int i = 0; i < group.getChildCount(); i++) {
-                if (containsMessage(group.getChildAt(i), remoteId, localId)) return true;
+                if (containsMessage(group.getChildAt(i), remoteId, localId, depth + 1)) return true;
             }
         }
         return false;
@@ -2832,6 +3638,9 @@ public class MainHook implements IXposedHookLoadPackage {
     private static void restoreNoticeStyle(TextView tv, String notice) {
         try {
             tv.setText(notice);
+            tv.setSingleLine(false);
+            tv.setMaxLines(2);
+            tv.setEllipsize(null);
             tv.setBackgroundColor(0x00000000);
             tv.setAlpha(1f);
             tv.setTextColor(0xFF888888);
@@ -2902,23 +3711,6 @@ public class MainHook implements IXposedHookLoadPackage {
         }
     }
 
-    private static void hideDuplicateInTree(View root, View prompt, long remoteId, long localId) {
-        if (root == prompt) return;
-        if (!containsView(root, prompt) && containsMessage(root, remoteId, localId)) {
-            if (root.getVisibility() != View.GONE) {
-                root.setVisibility(View.GONE);
-                log("hide duplicate tree " + root.getClass().getSimpleName());
-            }
-            return;
-        }
-        if (root instanceof ViewGroup) {
-            ViewGroup group = (ViewGroup) root;
-            for (int i = 0; i < group.getChildCount(); i++) {
-                hideDuplicateInTree(group.getChildAt(i), prompt, remoteId, localId);
-            }
-        }
-    }
-
     private static int dp(Context context, int value) {
         return (int) (value * context.getResources().getDisplayMetrics().density + 0.5f);
     }
@@ -2929,7 +3721,7 @@ public class MainHook implements IXposedHookLoadPackage {
         try (DataInputStream in = new DataInputStream(new BufferedInputStream(new FileInputStream(f)))) {
             int magic = in.readInt();
             int version = in.readInt();
-            if (magic != CACHE_MAGIC || (version != 1 && version != 2)) {
+            if (magic != CACHE_MAGIC || (version != 1 && version != 2 && version != 3)) {
                 log("cache file invalid magic=" + magic + " version=" + version);
                 return;
             }
@@ -2953,6 +3745,8 @@ public class MainHook implements IXposedHookLoadPackage {
                 c.extraContent = readCacheObject(in);
                 c.extras = readCacheObject(in);
                 c.sendTime = version >= 2 ? in.readLong() : 0L;
+                c.senderId = version >= 3 ? in.readLong() : 0L;
+                c.senderName = version >= 3 ? readCacheString(in) : null;
                 if (c.content == null && c.contentType == 0) continue;
                 synchronized (CACHE) {
                     for (String k : keys(c.id, c.remoteId, c.convId, c.seq)) CACHE.put(k, c);
@@ -2991,7 +3785,7 @@ public class MainHook implements IXposedHookLoadPackage {
                 if (e.getKey().startsWith("i:")) rows.add(e.getValue());
             }
             out.writeInt(CACHE_MAGIC);
-            out.writeInt(2);
+            out.writeInt(3);
             out.writeInt(rows.size());
             for (MsgCache c : rows) {
                 out.writeLong(c.id);
@@ -3006,6 +3800,8 @@ public class MainHook implements IXposedHookLoadPackage {
                 writeCacheObject(out, c.extraContent);
                 writeCacheObject(out, c.extras);
                 out.writeLong(c.sendTime);
+                out.writeLong(c.senderId);
+                writeCacheString(out, c.senderName);
             }
         }
         out.flush();
@@ -3132,5 +3928,7 @@ public class MainHook implements IXposedHookLoadPackage {
         byte[] appinfo;
         String url;
         long sendTime;
+        long senderId;
+        String senderName;
     }
 }
