@@ -435,6 +435,9 @@ public class MainHook implements IXposedHookLoadPackage {
             full.setSelection(full.getText().length());
             full.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
             full.setSingleLine(false);
+            full.setTag("ww_fullscreen_input");
+            full.setMaxLines(Integer.MAX_VALUE);
+            full.setVerticalScrollBarEnabled(true);
             full.setGravity(Gravity.TOP | Gravity.START);
             full.setBackgroundColor(0xFFFFFFFF);
             full.setTextColor(0xFF000000);
@@ -556,7 +559,7 @@ public class MainHook implements IXposedHookLoadPackage {
 
     private static void setupChatInput(EditText et) {
         if (!chatInputExpandEnabled) return;
-        if (et == null || !CHAT_INPUTS.add(et)) return;
+        if (et == null || "ww_fullscreen_input".equals(et.getTag()) || !CHAT_INPUTS.add(et)) return;
         try {
             int type = et.getInputType();
             et.setSingleLine(false);
