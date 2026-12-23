@@ -29,6 +29,7 @@ import android.widget.RelativeLayout;
 import android.widget.TextView;
 import android.text.InputType;
 import android.text.TextWatcher;
+import android.webkit.JavascriptInterface;
 
 import java.io.File;
 import java.io.BufferedInputStream;
@@ -81,6 +82,8 @@ public class MainHook implements IXposedHookLoadPackage {
     private static final String KEY_PC_LOGIN = "pc_auto_login";
     private static final String KEY_EXITED_INFO = "exited_chat_info_clickable";
     private static final String KEY_CHAT_INPUT = "chat_input_expand";
+    private static final String KEY_BROWSER_UA = "browser_user_agent";
+    private static final String KEY_BROWSER_UA_DEFAULT = "browser_user_agent_default";
     private static final String KEY_LOCAL_DELETE = "local_only_delete";
     private static final String KEY_HIDDEN_MSGS = "hidden_msg_ids";
     private static final String KEY_RESTORE_DELETED = "restore_deleted_on_restart";
@@ -94,6 +97,7 @@ public class MainHook implements IXposedHookLoadPackage {
     private static final String KEY_CLIENT_TYPE = "spoof_client_type";
     private static final String SPOOF_VERSION = "9.9.9.999999";
     private static final String ROW_TAG = "wwenhance_row";
+    private static final WeakHashMap<Object, Object> BROWSER_UA_BRIDGES = new WeakHashMap<>();
 
     private static volatile boolean antiRevoke = true;
     private static volatile boolean hideWatermark = true;
@@ -234,6 +238,7 @@ public class MainHook implements IXposedHookLoadPackage {
         hookClientType();
         hookLocalOnlyDelete();
         hookChatInput();
+        hookBrowserUa();
         startKeepAliveIfNeeded();
     }
 
@@ -339,6 +344,189 @@ public class MainHook implements IXposedHookLoadPackage {
             log("chat input hook installed");
         } catch (Throwable t) {
             log("chat input hook err " + t);
+        }
+    }
+
+    private static void hookBrowserUa() {
+        try {
+            XposedHelpers.findAndHookMethod(
+                    "com.tencent.wework.common.web.jswebkit.JsWebView",
+                    appClassLoader,
+                    "loadUrl",
+                    String.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            try {
+                                ensureBrowserUa(param.thisObject);
+                            } catch (Throwable t) {
+                                log("browser ua ensure err " + t);
+                            }
+                        }
+
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            try {
+                                String url = (String) param.args[0];
+                                if (url != null && url.startsWith("javascript:")) return;
+                                scheduleBrowserUaPlugin(param.thisObject);
+                            } catch (Throwable t) {
+                                log("browser ua schedule err " + t);
+                            }
+                        }
+                    });
+            log("browser ua hook installed");
+        } catch (Throwable t) {
+            log("browser ua hook err " + t);
+        }
+    }
+
+    private static void ensureBrowserUa(Object webView) {
+        if (webView == null) return;
+        try {
+            if (!BROWSER_UA_BRIDGES.containsKey(webView)) {
+                Object bridge = new BrowserUaBridge(webView);
+                XposedHelpers.callMethod(webView, "addJavascriptInterface", bridge, "WeComEnhanceUA");
+                BROWSER_UA_BRIDGES.put(webView, Boolean.TRUE);
+                log("browser ua bridge added");
+            }
+        } catch (Throwable t) {
+            log("browser ua bridge err " + t);
+        }
+        try {
+            Object settings = XposedHelpers.callMethod(webView, "getSettings");
+            String current = String.valueOf(XposedHelpers.callMethod(settings, "getUserAgentString"));
+            SharedPreferences sp = prefs;
+            if (sp == null && appContext != null) sp = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            if (sp == null) return;
+            if (!sp.contains(KEY_BROWSER_UA_DEFAULT) && current != null && !current.isEmpty() && !"null".equals(current)) {
+                sp.edit().putString(KEY_BROWSER_UA_DEFAULT, current).apply();
+            }
+            String ua = sp.getString(KEY_BROWSER_UA, "");
+            if (ua != null && !ua.isEmpty()) {
+                XposedHelpers.callMethod(settings, "setUserAgentString", ua);
+            }
+        } catch (Throwable t) {
+            log("browser ua apply err " + t);
+        }
+    }
+
+    private static void scheduleBrowserUaPlugin(final Object webView) {
+        View v = webView instanceof View ? (View) webView : null;
+        for (int delay : new int[]{800, 2000, 4000, 7000}) {
+            Runnable r = () -> injectBrowserUaPlugin(webView);
+            try {
+                if (v != null) v.postDelayed(r, delay);
+                else if (mainHandler != null) mainHandler.postDelayed(r, delay);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static void injectBrowserUaPlugin(Object webView) {
+        String js = String.join("",
+                "(function(){",
+                "if(window.__wecomUaPluginWatch)return;",
+                "window.__wecomUaPluginWatch=true;",
+                "var tries=0;",
+                "function tryAdd(){",
+                "tries++;",
+                "try{",
+                "var vc=window.vConsole||window.__VCONSOLE_INSTANCE;",
+                "if(window.VConsole&&vc&&vc.addPlugin){",
+                "if(vc.pluginList&&vc.pluginList['ua'])return;",
+                "var p=new window.VConsole.VConsolePlugin('ua','UA');",
+                "p.onRenderTab=function(cb){",
+                "var d=document.createElement('div');",
+                "d.style.cssText='padding:12px;font-size:14px;line-height:1.6;';",
+                "var tt=document.createElement('div');tt.textContent='User-Agent';tt.style.fontWeight='bold';d.appendChild(tt);",
+                "var ta=document.createElement('textarea');ta.style.cssText='width:100%;height:160px;box-sizing:border-box;font-size:12px;margin-top:8px;';",
+                "try{ta.value=(window.WeComEnhanceUA&&window.WeComEnhanceUA.get)?window.WeComEnhanceUA.get():navigator.userAgent;}catch(e){ta.value=navigator.userAgent;}",
+                "d.appendChild(ta);",
+                "var save=document.createElement('button');save.textContent='保存并刷新';save.style.cssText='margin:10px 8px 0 0;padding:8px 14px;';",
+                "save.onclick=function(){try{window.WeComEnhanceUA.set(ta.value);}catch(e){alert('设置失败: '+e);}};d.appendChild(save);",
+                "var reset=document.createElement('button');reset.textContent='恢复默认';reset.style.cssText='padding:8px 14px;';",
+                "reset.onclick=function(){try{window.WeComEnhanceUA.reset();}catch(e){alert('恢复失败: '+e);}};d.appendChild(reset);",
+                "var tip=document.createElement('div');tip.textContent='保存后当前页面会刷新，UA 存入模块设置。';tip.style.cssText='margin-top:10px;color:#888;font-size:12px;';d.appendChild(tip);",
+                "cb(d,{});",
+                "};",
+                "vc.addPlugin(p);",
+                "try{if(vc.showPlugin)vc.showPlugin('ua');}catch(e){}",
+                "return;",
+                "}",
+                "}catch(e){}",
+                "if(tries<20)setTimeout(tryAdd,500);",
+                "}",
+                "tryAdd();",
+                "})();"
+        );
+        try {
+            XposedHelpers.callMethod(webView, "loadUrl", "javascript:" + js);
+        } catch (Throwable t) {
+            log("browser ua plugin inject err " + t);
+        }
+    }
+
+    public static final class BrowserUaBridge {
+        private final Object webView;
+
+        BrowserUaBridge(Object webView) {
+            this.webView = webView;
+        }
+
+        @JavascriptInterface
+        public String get() {
+            try {
+                Object settings = XposedHelpers.callMethod(webView, "getSettings");
+                Object ua = XposedHelpers.callMethod(settings, "getUserAgentString");
+                return ua == null ? "" : String.valueOf(ua);
+            } catch (Throwable t) {
+                log("browser ua get err " + t);
+                return "";
+            }
+        }
+
+        @JavascriptInterface
+        public void set(String ua) {
+            apply(ua);
+        }
+
+        @JavascriptInterface
+        public void reset() {
+            apply("");
+        }
+
+        private void apply(String ua) {
+            try {
+                final String value = ua == null ? "" : ua.trim();
+                SharedPreferences sp = prefs;
+                if (sp == null && appContext != null) sp = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                String target = value;
+                if (sp != null) {
+                    if (value.isEmpty()) {
+                        target = sp.getString(KEY_BROWSER_UA_DEFAULT, "");
+                        sp.edit().putString(KEY_BROWSER_UA, "").apply();
+                    } else {
+                        sp.edit().putString(KEY_BROWSER_UA, value).apply();
+                    }
+                }
+                if (target == null || target.isEmpty()) return;
+                final String finalTarget = target;
+                Runnable r = () -> {
+                    try {
+                        Object settings = XposedHelpers.callMethod(webView, "getSettings");
+                        XposedHelpers.callMethod(settings, "setUserAgentString", finalTarget);
+                        XposedHelpers.callMethod(webView, "reload");
+                        log("browser ua set len=" + finalTarget.length());
+                    } catch (Throwable t) {
+                        log("browser ua set err " + t);
+                    }
+                };
+                if (mainHandler != null) mainHandler.post(r);
+                else if (webView instanceof View) ((View) webView).post(r);
+            } catch (Throwable t) {
+                log("browser ua apply bridge err " + t);
+            }
         }
     }
 
