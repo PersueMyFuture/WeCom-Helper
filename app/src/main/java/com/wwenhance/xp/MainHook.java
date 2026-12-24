@@ -8,6 +8,7 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.SharedPreferences;
 import android.graphics.Canvas;
+import android.graphics.Bitmap;
 import android.graphics.drawable.GradientDrawable;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
@@ -82,8 +83,21 @@ public class MainHook implements IXposedHookLoadPackage {
     private static final String KEY_PC_LOGIN = "pc_auto_login";
     private static final String KEY_EXITED_INFO = "exited_chat_info_clickable";
     private static final String KEY_CHAT_INPUT = "chat_input_expand";
+    private static final String KEY_FULL_TIME = "full_time_mode";
+    private static final String KEY_SYSTEM_CAMERA = "use_system_camera";
     private static final String KEY_BROWSER_UA = "browser_user_agent";
     private static final String KEY_BROWSER_UA_DEFAULT = "browser_user_agent_default";
+    private static final String KEY_BROWSER_UA_MODE = "browser_ua_desktop";
+    private static final String KEY_BROWSER_NAV = "browser_nav_enabled";
+    private static final String KEY_REMOVE_UNIFIED_TAB = "remove_unified_office_tab";
+    private static final String KEY_REMOVE_WORKBENCH_TAB = "remove_workbench_tab";
+    private static final String KEY_OPEN_EXTERNAL = "open_links_external";
+    private static final String KEY_HIDE_ENTERPRISE = "hide_enterprise_switch";
+    private static final String KEY_MULTI_SELECT = "multi_select_screenshot";
+    private static final String KEY_QUICK_HIDDEN = "chat_quick_buttons_hidden";
+    private static final String KEY_PIN_COLLAPSE = "pin_chat_collapse";
+    private static final String KEY_PIN_VISIBLE_COUNT = "pin_chat_collapse_visible_count";
+    private static final String KEY_PIN_COLLAPSED = "pin_chat_collapsed";
     private static final String KEY_LOCAL_DELETE = "local_only_delete";
     private static final String KEY_HIDDEN_MSGS = "hidden_msg_ids";
     private static final String KEY_RESTORE_DELETED = "restore_deleted_on_restart";
@@ -98,6 +112,13 @@ public class MainHook implements IXposedHookLoadPackage {
     private static final String SPOOF_VERSION = "9.9.9.999999";
     private static final String ROW_TAG = "wwenhance_row";
     private static final WeakHashMap<Object, Object> BROWSER_UA_BRIDGES = new WeakHashMap<>();
+    private static final WeakHashMap<Object, View> BROWSER_TOOLBARS = new WeakHashMap<>();
+    private static final WeakHashMap<View, Boolean> PINNED_VIEWS = new WeakHashMap<>();
+    private static final java.util.Map<View, Integer> ROW_ORIGINAL_HEIGHT = new java.util.HashMap<>();
+    private static final String BROWSER_DESKTOP_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                    + "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 "
+                    + "wxworklocal/3.5.0 wwlocal/3.5.0 wxwork/4.0.0 appname/wxworklocal";
 
     private static volatile boolean antiRevoke = true;
     private static volatile boolean hideWatermark = true;
@@ -106,6 +127,8 @@ public class MainHook implements IXposedHookLoadPackage {
     private static volatile boolean pcAutoLogin = true;
     private static volatile boolean exitedInfoEnabled = true;
     private static volatile boolean chatInputExpandEnabled = true;
+    private static volatile boolean fullTimeMode = false;
+    private static volatile boolean systemCamera = false;
     private static volatile boolean localOnlyDelete = true;
     private static volatile boolean restoreDeletedOnRestart = false;
     private static volatile boolean autoDownload = false;
@@ -116,6 +139,54 @@ public class MainHook implements IXposedHookLoadPackage {
     private static volatile boolean spoofVersion = true;
     private static volatile String spoofVersionValue = SPOOF_VERSION;
     private static volatile boolean spoofClientType = true;
+    private static volatile boolean browserNavEnabled = true;
+    private static volatile boolean removeUnifiedTab = false;
+    private static volatile boolean removeWorkbenchTab = false;
+    private static volatile boolean openLinksExternal = false;
+    private static volatile boolean hideEnterpriseSwitch = false;
+    private static volatile boolean multiSelectScreenshot = false;
+    private static volatile boolean quickButtonsHidden = false;
+    private static volatile boolean quickButtonsTempHidden = false;
+    private static volatile boolean watermarkTempChanged = false;
+    private static volatile boolean pinChatCollapse = false;
+    private static volatile int pinCollapseVisibleCount = 3;
+    private static volatile boolean pinnedCollapsed = false;
+    private static volatile boolean pinApplying = false;
+    private static final WeakHashMap<Object, Boolean> EXTERNAL_LINK_SEEN = new WeakHashMap<>();
+    private static final WeakHashMap<View, Integer> HIDDEN_ENTERPRISE_VIEWS = new WeakHashMap<>();
+    private static final java.util.Map<View, android.graphics.drawable.Drawable> MULTI_ORIGINAL_BG = new java.util.WeakHashMap<>();
+    private static final java.util.Map<View, View.OnTouchListener> MULTI_ORIGINAL_TOUCH = new java.util.WeakHashMap<>();
+    private static final java.util.List<View> MULTI_ROWS = new ArrayList<>();
+    private static final java.util.List<View> MULTI_BOUND = new ArrayList<>();
+    private static android.os.Handler multiSelectHandler;
+    private static Runnable multiSelectScan;
+    private static final java.util.Set<View> MULTI_SELECTED = Collections.newSetFromMap(new java.util.WeakHashMap<View, Boolean>());
+    private static final java.util.Set<String> MULTI_SELECTED_KEYS = new java.util.HashSet<>();
+    private static final java.util.Map<View, String> MULTI_ROW_KEYS = new java.util.WeakHashMap<>();
+    private static final java.util.LinkedHashMap<String, android.graphics.Bitmap> MULTI_SELECTED_BITMAPS = new java.util.LinkedHashMap<>();
+    private static boolean multiSelectMode = false;
+    private static View multiSelectBar;
+    private static TextView multiSelectCount;
+    private static View pinHeader;
+    private static View pinRecycler;
+    private static View pinBannerRow;
+    private static View lastListRoot;
+    private static final ThreadLocal<Boolean> BANNER_CLOSE_HOOK = new ThreadLocal<>();
+    private static View multiFab;
+    private static final java.util.Map<View, Integer> PIN_BANNER_HEIGHT = new java.util.WeakHashMap<>();
+    private static final java.util.WeakHashMap<TextView, String> TIME_ORIGINAL = new java.util.WeakHashMap<>();
+    private static final java.util.WeakHashMap<TextView, Boolean> TIME_FULL = new java.util.WeakHashMap<>();
+    private static float timeDownX, timeDownY;
+    private static float edgeSwipeStartX, edgeSwipeStartY;
+    private static boolean edgeSwipeBlocking;
+    private static boolean timeMoved;
+    private static final ThreadLocal<Boolean> TIME_CONVERTING = new ThreadLocal<>();
+    private static final java.util.regex.Pattern TIME_TEXT_PAT = java.util.regex.Pattern.compile(
+            "^(?:(昨天|星期[一二三四五六日天]|\\d{4}年\\d{1,2}月\\d{1,2}日|\\d{1,2}月\\d{1,2}日|\\d{2,4}[/-]\\d{1,2}[/-]\\d{1,2}|\\d{1,2}[/-]\\d{1,2})\\s+)?(\\d{1,2}):(\\d{2})$");
+    private static int pinRecyclerOldPadding = -1;
+    private static final java.util.WeakHashMap<View, Boolean> PIN_SCROLL_HOOKED = new java.util.WeakHashMap<>();
+    private static int maxPinnedCount = 0;
+    private static int pinPinnedBase = -1;
     private static boolean loggedReadBlock;
     private static boolean loggedPcLogin;
     private static boolean loggedCloudBlock;
@@ -238,7 +309,15 @@ public class MainHook implements IXposedHookLoadPackage {
         hookClientType();
         hookLocalOnlyDelete();
         hookChatInput();
+        hookTimeToggle();
+        hookSystemCamera();
         hookBrowserUa();
+        hookConversationMenu();
+        hookBottomTabs();
+        hookPinCollapse();
+        hookPinnedBannerCloseConfirm();
+        hookMultiSelectMenu();
+        hookHideEnterpriseSwitch();
         startKeepAliveIfNeeded();
     }
 
@@ -258,6 +337,8 @@ public class MainHook implements IXposedHookLoadPackage {
         pcAutoLogin = prefs.getBoolean(KEY_PC_LOGIN, true);
         exitedInfoEnabled = prefs.getBoolean(KEY_EXITED_INFO, true);
         chatInputExpandEnabled = prefs.getBoolean(KEY_CHAT_INPUT, true);
+        fullTimeMode = prefs.getBoolean(KEY_FULL_TIME, false);
+        systemCamera = prefs.getBoolean(KEY_SYSTEM_CAMERA, false);
         localOnlyDelete = prefs.getBoolean(KEY_LOCAL_DELETE, true);
         restoreDeletedOnRestart = prefs.getBoolean(KEY_RESTORE_DELETED, false);
         try {
@@ -305,6 +386,16 @@ public class MainHook implements IXposedHookLoadPackage {
             spoofVersionValue = SPOOF_VERSION;
         }
         spoofClientType = prefs.getBoolean(KEY_CLIENT_TYPE, true);
+        browserNavEnabled = prefs.getBoolean(KEY_BROWSER_NAV, true);
+        removeUnifiedTab = prefs.getBoolean(KEY_REMOVE_UNIFIED_TAB, false);
+        removeWorkbenchTab = prefs.getBoolean(KEY_REMOVE_WORKBENCH_TAB, false);
+        openLinksExternal = prefs.getBoolean(KEY_OPEN_EXTERNAL, false);
+        hideEnterpriseSwitch = prefs.getBoolean(KEY_HIDE_ENTERPRISE, false);
+        multiSelectScreenshot = prefs.getBoolean(KEY_MULTI_SELECT, false);
+        quickButtonsHidden = prefs.getBoolean(KEY_QUICK_HIDDEN, false);
+        pinChatCollapse = prefs.getBoolean(KEY_PIN_COLLAPSE, false);
+        pinCollapseVisibleCount = prefs.getInt(KEY_PIN_VISIBLE_COUNT, 3);
+        pinnedCollapsed = prefs.getBoolean(KEY_PIN_COLLAPSED, false);
         log("prefs anti=" + antiRevoke + " wm=" + hideWatermark + " alive=" + keepAlive
                 + " read=" + blockReadReceipt + " pc=" + pcAutoLogin + " dl=" + autoDownload
                 + " days=" + autoDownloadDays + " ctype=" + spoofClientType
@@ -347,6 +438,351 @@ public class MainHook implements IXposedHookLoadPackage {
         }
     }
 
+    private static void hookConversationMenu() {
+        try {
+            try {
+                Class<?> wmg = Class.forName("android.view.WindowManagerGlobal");
+                XposedBridge.hookAllMethods(wmg, "addView", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        try {
+                            if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof View)) return;
+                            StringBuilder sb = new StringBuilder();
+                            for (StackTraceElement el : new Throwable().getStackTrace()) {
+                                String n = el.getClassName();
+                                if (n.startsWith("android.") || n.startsWith("java.") || n.startsWith("com.android.")) continue;
+                                sb.append(n).append(".").append(el.getMethodName()).append(":").append(el.getLineNumber()).append(" ");
+                                if (sb.length() > 900) break;
+                            }
+                            if (sb.indexOf("wework") < 0) return;
+                            log("addview probe " + ((View) param.args[0]).getClass().getName() + " stack=" + sb);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+                log("addview probe hook installed");
+            } catch (Throwable e) {
+                log("addview probe hook err " + e);
+            }
+            XposedBridge.hookAllMethods(View.class, "setOnLongClickListener", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    try {
+                        if (param.args == null || param.args.length == 0) return;
+                        final View.OnLongClickListener original = (View.OnLongClickListener) param.args[0];
+                        if (original == null || original.getClass().getName().startsWith("com.wwenhance.")) return;
+                        param.args[0] = new View.OnLongClickListener() {
+                            @Override
+                            public boolean onLongClick(View v) {
+                                try {
+                                    StringBuilder sb = new StringBuilder();
+                                    for (StackTraceElement el : new Throwable().getStackTrace()) {
+                                        String n = el.getClassName();
+                                        if (n.startsWith("android.") || n.startsWith("java.") || n.startsWith("com.android.")) continue;
+                                        sb.append(n).append(".").append(el.getMethodName()).append(":").append(el.getLineNumber()).append(" ");
+                                        if (sb.length() > 900) break;
+                                    }
+                                    log("longclick listener view=" + v.getClass().getName() + " stack=" + sb);
+                                } catch (Throwable ignored) {
+                                }
+                                return original.onLongClick(v);
+                            }
+                        };
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+            XposedBridge.hookAllMethods(View.class, "performLongClick", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    try {
+                        Throwable trace = new Throwable();
+                        StringBuilder sb = new StringBuilder();
+                        for (StackTraceElement el : trace.getStackTrace()) {
+                            String n = el.getClassName();
+                            if (n.startsWith("android.") || n.startsWith("java.") || n.startsWith("com.android.")) continue;
+                            sb.append(n).append(".").append(el.getMethodName()).append(":").append(el.getLineNumber()).append(" ");
+                            if (sb.length() > 900) break;
+                        }
+                        if (sb.length() > 0 && (sb.indexOf("ConversationListFragment") >= 0
+                                || sb.indexOf("MessageListFragment") >= 0)) {
+                            log("longclick stack " + sb);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+            log("conv menu loaders app=" + (appClassLoader == null ? "null" : appClassLoader.getClass().getName())
+                    + " pa7loader=" + XposedHelpers.findClass("pa7", appClassLoader).getClassLoader());
+            try {
+                final Class<?> listFragment = XposedHelpers.findClass(
+                        "com.tencent.wework.msg.controller.ConversationListFragment", appClassLoader);
+                XposedBridge.hookAllMethods(listFragment, "onItemLongClick", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        log("conv onItemLongClick called");
+                    }
+                });
+            } catch (Throwable t) {
+                log("conv longclick probe err " + t);
+            }
+            final Class<?> pa7 = XposedHelpers.findClass("pa7", appClassLoader);
+            XposedBridge.hookAllMethods(pa7, "v", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    try {
+                        Object listener = param.args.length > 3 ? param.args[3] : null;
+                        log("pa7.v call listener=" + (listener == null ? "null" : listener.getClass().getName())
+                                + " args=" + param.args.length);
+                        if (listener == null) return;
+                        if (!listener.getClass().getName().endsWith("ConversationListFragment$o")) return;
+                        Object item = XposedHelpers.getObjectField(listener, "e");
+                        if (item == null) return;
+                        int type = 0;
+                        String name = "";
+                        try {
+                            Object t = XposedHelpers.callMethod(item, "getConversationType");
+                            if (t instanceof Number) type = ((Number) t).intValue();
+                        } catch (Throwable ignored) {}
+                        try {
+                            Object n = XposedHelpers.callMethod(item, "getName");
+                            if (n != null) name = String.valueOf(n);
+                        } catch (Throwable ignored) {}
+                        log("conv longpress name=" + name + " type=" + type);
+                        if (name.endsWith("公众号") || name.contains("人力资源管理系统") || name.equals("网安在线")) {
+                            List items = (List) param.args[2];
+                            if (items != null) {
+                                items.add("取消关注");
+                                Map map = (Map) XposedHelpers.getObjectField(listener, "d");
+                                if (map != null) map.put(items.size() - 1, 99);
+                                log("conv menu add unfollow name=" + name);
+                            }
+                        }
+                    } catch (Throwable t) {
+                        log("conv menu hook err " + t);
+                    }
+                }
+            });
+            final Class<?> listenerClass = XposedHelpers.findClass(
+                    "com.tencent.wework.msg.controller.ConversationListFragment$o", appClassLoader);
+            XposedBridge.hookAllMethods(listenerClass, "onClick", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    try {
+                        int which = param.args.length > 1 ? ((Number) param.args[1]).intValue() : -1;
+                        Map map = (Map) XposedHelpers.getObjectField(param.thisObject, "d");
+                        if (map == null) return;
+                        Object code = map.get(which);
+                        if (code instanceof Integer && ((Integer) code).intValue() == 99) {
+                            // Reuse the native "移除" action; true server-side unfollow is not
+                            // exposed by the app's native conversation API.
+                            map.put(which, 2);
+                            log("conv menu unfollow click");
+                        }
+                    } catch (Throwable t) {
+                        log("conv menu click err " + t);
+                    }
+                }
+            });
+            try {
+                final Class<?> popupCompanion = XposedHelpers.findClass(
+                        "com.tencent.wework.common.utils.PopWindowDialogUtil$Companion", appClassLoader);
+                XposedBridge.hookAllMethods(popupCompanion, "m", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        try {
+                            List items = (List) param.args[2];
+                            if (items == null) return;
+                            StringBuilder titles = new StringBuilder();
+                            Object conv = null;
+                            for (Object it : items) {
+                                if (it == null) continue;
+                                try {
+                                    Object t = XposedHelpers.callMethod(it, "b");
+                                    titles.append(t == null ? "null" : t.toString()).append(" | ");
+                                } catch (Throwable ignored) {}
+                                if (conv == null) {
+                                    try {
+                                        Object action = XposedHelpers.getObjectField(it, "b");
+                                        if (action != null) {
+                                            for (java.lang.reflect.Field f : action.getClass().getDeclaredFields()) {
+                                                try {
+                                                    f.setAccessible(true);
+                                                    Object v = f.get(action);
+                                                    if (v != null && v.getClass().getName().equals("com.tencent.wework.msg.model.ConversationItem")) {
+                                                        conv = v;
+                                                        break;
+                                                    }
+                                                } catch (Throwable ignored) {}
+                                            }
+                                        }
+                                    } catch (Throwable ignored) {}
+                                }
+                            }
+                            log("popup menu m titles=" + titles);
+                            for (int ui = 0; ui < items.size(); ui++) {
+                                try {
+                                    Object it = items.get(ui);
+                                    if (it == null) continue;
+                                    String title = "";
+                                    try {
+                                        Object t = XposedHelpers.callMethod(it, "b");
+                                        if (t != null) title = String.valueOf(t);
+                                    } catch (Throwable ignored) {}
+                                    if (title.contains("取消置顶") || title.contains("关闭置顶")) {
+                                        Object act = null;
+                                        try { act = XposedHelpers.getObjectField(it, "b"); } catch (Throwable ignored) {}
+                                        if (act instanceof Runnable && !(act instanceof ConfirmActionRunnable)) {
+                                            Class<?> itemCls2 = XposedHelpers.findClass(
+                                                    "com.tencent.wework.common.utils.PopWindowDialogUtil$a", appClassLoader);
+                                            java.lang.reflect.Constructor<?> ctor2 = itemCls2.getDeclaredConstructor(String.class, Runnable.class);
+                                            ctor2.setAccessible(true);
+                                            Object ni = ctor2.newInstance(title, new ConfirmActionRunnable(
+                                                    "取消置顶", "确定取消置顶吗？", (Runnable) act));
+                                            items.set(ui, ni);
+                                            log("pin unpin confirm wrapped " + title);
+                                        }
+                                    }
+                                } catch (Throwable e2) {
+                                    log("pin confirm wrap err " + e2);
+                                }
+                            }
+                            if (conv != null) {
+                                String info = "conv";
+                                try { info += " type=" + XposedHelpers.callMethod(conv, "getConversationType"); } catch (Throwable ignored) {}
+                                try { info += " h5=" + XposedHelpers.callMethod(conv, "H5"); } catch (Throwable ignored) {}
+                                try { info += " b5=" + XposedHelpers.callMethod(conv, "b5"); } catch (Throwable ignored) {}
+                                try { info += " U=" + XposedHelpers.callMethod(conv, "U"); } catch (Throwable ignored) {}
+                                try { info += " m0=" + XposedHelpers.callMethod(conv, "m0"); } catch (Throwable ignored) {}
+                                try { info += " v=" + XposedHelpers.callMethod(conv, "v"); } catch (Throwable ignored) {}
+                                try { info += " g=" + XposedHelpers.callMethod(conv, "g"); } catch (Throwable ignored) {}
+                                try { info += " name=" + XposedHelpers.callMethod(conv, "getName"); } catch (Throwable ignored) {}
+                                log("popup menu conv " + info);
+                                int ctype = -1;
+                                try { ctype = ((Number) XposedHelpers.callMethod(conv, "getConversationType")).intValue(); } catch (Throwable ignored) {}
+                                if (ctype == 6) {
+                                    Object removeAction = null;
+                                    int removeIndex = -1;
+                                    for (int mi = 0; mi < items.size(); mi++) {
+                                        try {
+                                            Object title = XposedHelpers.callMethod(items.get(mi), "b");
+                                            if (title != null && String.valueOf(title).equals("移除")) {
+                                                removeAction = XposedHelpers.getObjectField(items.get(mi), "b");
+                                                removeIndex = mi;
+                                                break;
+                                            }
+                                        } catch (Throwable ignored) {}
+                                    }
+                                    if (removeAction != null) {
+                                        try {
+                                            Class<?> itemCls = XposedHelpers.findClass(
+                                                    "com.tencent.wework.common.utils.PopWindowDialogUtil$a", appClassLoader);
+                                            java.lang.reflect.Constructor<?> ctor = itemCls.getDeclaredConstructor(String.class, Runnable.class);
+                                            ctor.setAccessible(true);
+                                            Object newItem = ctor.newInstance("取消关注", removeAction);
+                                            items.add(removeIndex, newItem);
+                                            log("popup menu add unfollow name=" + XposedHelpers.callMethod(conv, "getName")
+                                                    + " type=" + ctype + " index=" + removeIndex);
+                                        } catch (Throwable e2) {
+                                            log("popup menu add unfollow err " + e2);
+                                        }
+                                    }
+                                }
+                            }
+                        } catch (Throwable t) {
+                            log("popup menu hook err " + t);
+                        }
+                    }
+                });
+                log("popup menu m hook installed");
+            } catch (Throwable t) {
+                log("popup menu m hook err " + t);
+            }
+            try {
+                XposedBridge.hookAllMethods(android.widget.CompoundButton.class, "setChecked", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        try {
+                            StringBuilder sb = new StringBuilder();
+                            for (StackTraceElement el : new Throwable().getStackTrace()) {
+                                String n = el.getClassName();
+                                if (n.startsWith("android.") || n.startsWith("java.") || n.startsWith("com.android.")) continue;
+                                sb.append(n).append(".").append(el.getMethodName()).append(":").append(el.getLineNumber()).append(" ");
+                                if (sb.length() > 1200) break;
+                            }
+                            String s = sb.toString();
+                            if (s.indexOf("Info") >= 0 || s.indexOf("Conversation") >= 0 || s.indexOf("Application") >= 0) {
+                                log("switch setChecked " + param.args[0] + " view=" + param.thisObject.getClass().getName() + " stack=" + s);
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                });
+                log("switch probe installed");
+            } catch (Throwable t) {
+                log("switch probe err " + t);
+            }
+            log("conv menu hook installed");
+            try {
+                XposedBridge.hookAllMethods(android.widget.PopupWindow.class, "showAtLocation", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        try {
+                            View content = (View) XposedHelpers.callMethod(param.thisObject, "getContentView");
+                            dumpMenuView(content, 0);
+                        } catch (Throwable t) {
+                            log("popup dump err " + t);
+                        }
+                    }
+                });
+                XposedBridge.hookAllMethods(android.widget.PopupWindow.class, "showAsDropDown", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        try {
+                            View content = (View) XposedHelpers.callMethod(param.thisObject, "getContentView");
+                            dumpMenuView(content, 0);
+                        } catch (Throwable t) {
+                            log("dropdown dump err " + t);
+                        }
+                    }
+                });
+                XposedBridge.hookAllMethods(android.app.Dialog.class, "show", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        try {
+                            Dialog d = (Dialog) param.thisObject;
+                            if (d.getWindow() != null) {
+                                dumpMenuView(d.getWindow().getDecorView(), 0);
+                            }
+                        } catch (Throwable t) {
+                            log("dialog dump err " + t);
+                        }
+                    }
+                });
+            } catch (Throwable t) {
+                log("menu window dump hook err " + t);
+            }
+        } catch (Throwable t) {
+            log("conv menu hook err " + t);
+        }
+    }
+
+    private static void dumpMenuView(View v, int depth) {
+        if (v == null || depth > 8) return;
+        String text = "";
+        if (v instanceof TextView) {
+            CharSequence cs = ((TextView) v).getText();
+            if (cs != null) text = cs.toString();
+        }
+        if (depth <= 6) {
+            log("menu tree " + depth + " " + v.getClass().getName() + " text=" + text
+                    + " click=" + v.isClickable() + " vis=" + v.getVisibility());
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) dumpMenuView(g.getChildAt(i), depth + 1);
+        }
+    }
+
     private static void hookBrowserUa() {
         try {
             XposedHelpers.findAndHookMethod(
@@ -358,6 +794,17 @@ public class MainHook implements IXposedHookLoadPackage {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
                             try {
+                                String url0 = param.args.length > 0 ? (String) param.args[0] : null;
+                                if (openLinksExternal && url0 != null
+                                        && (url0.startsWith("http://") || url0.startsWith("https://"))
+                                        && !EXTERNAL_LINK_SEEN.containsKey(param.thisObject)) {
+                                    EXTERNAL_LINK_SEEN.put(param.thisObject, Boolean.TRUE);
+                                    if (launchExternalBrowser(param.thisObject, url0)) {
+                                        log("external browser url=" + url0);
+                                        param.setResult(null);
+                                        return;
+                                    }
+                                }
                                 ensureBrowserUa(param.thisObject);
                             } catch (Throwable t) {
                                 log("browser ua ensure err " + t);
@@ -369,6 +816,7 @@ public class MainHook implements IXposedHookLoadPackage {
                             try {
                                 String url = (String) param.args[0];
                                 if (url != null && url.startsWith("javascript:")) return;
+                                updateBrowserToolbarUrl(param.thisObject, url);
                                 scheduleBrowserUaPlugin(param.thisObject);
                             } catch (Throwable t) {
                                 log("browser ua schedule err " + t);
@@ -379,6 +827,165 @@ public class MainHook implements IXposedHookLoadPackage {
         } catch (Throwable t) {
             log("browser ua hook err " + t);
         }
+    }
+
+    private static void hookBottomTabs() {
+        try {
+            final Class<?> tabClass = XposedHelpers.findClass(
+                    "com.tencent.wework.common.views.MainBottomTabView", appClassLoader);
+            XposedBridge.hookAllConstructors(tabClass, new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    applyBottomTabVisibility(param.thisObject);
+                }
+            });
+            XposedHelpers.findAndHookMethod(tabClass, "setTitle", String.class, new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    applyBottomTabVisibility(param.thisObject);
+                }
+            });
+            log("bottom tab hook installed");
+        } catch (Throwable t) {
+            log("bottom tab hook err " + t);
+        }
+    }
+
+    private static void applyBottomTabVisibility(Object tab) {
+        if (!(tab instanceof View)) return;
+        try {
+            String title = bottomTabTitle(tab);
+            if (title == null) return;
+            boolean hide = isBottomTabHidden(title);
+            View view = (View) tab;
+            if (hide) view.setVisibility(View.GONE);
+            else if (view.getVisibility() == View.GONE) view.setVisibility(View.VISIBLE);
+
+            Object parentObject = view.getParent();
+            if (parentObject instanceof ViewGroup) {
+                final ViewGroup tabParent = (ViewGroup) parentObject;
+                view.post(() -> positionCenteredTabs(tabParent));
+            }
+            if (parentObject instanceof LinearLayout) {
+                LinearLayout parent = (LinearLayout) parentObject;
+                int visible = 0;
+                for (int i = 0; i < parent.getChildCount(); i++) {
+                    View child = parent.getChildAt(i);
+                    if (!isBottomTabView(child)) continue;
+                    if (!isBottomTabHidden(bottomTabTitle(child))) visible++;
+                }
+                for (int i = 0; i < parent.getChildCount(); i++) {
+                    View child = parent.getChildAt(i);
+                    if (!isBottomTabView(child)) continue;
+                    LinearLayout.LayoutParams lp;
+                    if (child.getLayoutParams() instanceof LinearLayout.LayoutParams) {
+                        lp = (LinearLayout.LayoutParams) child.getLayoutParams();
+                    } else {
+                        lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT);
+                    }
+                    boolean childHidden = isBottomTabHidden(bottomTabTitle(child));
+                    child.setVisibility(childHidden ? View.GONE : View.VISIBLE);
+                    lp.width = 0;
+                    lp.weight = childHidden ? 0f : 1f;
+                    child.setLayoutParams(lp);
+                }
+                parent.requestLayout();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void positionCenteredTabs(ViewGroup parent) {
+        if (parent == null || parent.getWidth() <= 0) return;
+        try {
+            int visibleCount = 0;
+            for (int i = 0; i < parent.getChildCount(); i++) {
+                View child = parent.getChildAt(i);
+                if (isBottomTabView(child) && !isBottomTabHidden(bottomTabTitle(child))) visibleCount++;
+            }
+            if (visibleCount == 0) return;
+            int visibleIndex = 0;
+            int width = parent.getWidth();
+            for (int i = 0; i < parent.getChildCount(); i++) {
+                View child = parent.getChildAt(i);
+                if (!isBottomTabView(child)) continue;
+                if (isBottomTabHidden(bottomTabTitle(child))) {
+                    child.setTranslationX(0f);
+                    continue;
+                }
+                float originalCenter = (child.getLeft() + child.getRight()) / 2f;
+                float desiredCenter = width * (visibleIndex + 0.5f) / visibleCount;
+                child.setTranslationX(desiredCenter - originalCenter);
+                visibleIndex++;
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static boolean isBottomTabView(View view) {
+        return view != null
+                && "com.tencent.wework.common.views.MainBottomTabView".equals(view.getClass().getName());
+    }
+
+    private static boolean isBottomTabHidden(String title) {
+        return ("统一办公".equals(title) && removeUnifiedTab)
+                || ("工作台".equals(title) && removeWorkbenchTab);
+    }
+
+    private static String bottomTabTitle(Object tab) {
+        String title = null;
+        try {
+            Object value = XposedHelpers.callMethod(tab, "getTitle");
+            if (value != null) title = String.valueOf(value);
+        } catch (Throwable ignored) {
+        }
+        if (title == null) {
+            try {
+                Object value = XposedHelpers.getObjectField(tab, "mTitle");
+                if (value != null) title = String.valueOf(value);
+            } catch (Throwable ignored) {
+            }
+        }
+        return title;
+    }
+
+    private static void refreshBottomTabs(View view) {
+        if (view == null) return;
+        try {
+            if ("com.tencent.wework.common.views.MainBottomTabView".equals(view.getClass().getName())) {
+                applyBottomTabVisibility(view);
+            }
+            if (view instanceof ViewGroup) {
+                ViewGroup group = (ViewGroup) view;
+                for (int i = 0; i < group.getChildCount(); i++) {
+                    refreshBottomTabs(group.getChildAt(i));
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static String sanitizeBrowserUa(String ua) {
+        if (ua == null) return "";
+        return ua.replace('\r', ' ').replace('\n', ' ').trim();
+    }
+
+    private static String composeBrowserUa(String customUa, String defaultUa) {
+        String custom = sanitizeBrowserUa(customUa);
+        String def = sanitizeBrowserUa(defaultUa);
+        if (custom.isEmpty()) return def;
+        if (def.isEmpty()) return custom;
+        // WeCom pages use these tokens to load the built-in web app and restore
+        // the app session. A bare desktop/WeChat UA makes the page fail to open.
+        boolean hasWeComTokens = custom.contains("wxworklocal/")
+                && custom.contains("wwlocal/") && custom.contains("wxwork/");
+        if (hasWeComTokens) return custom;
+        String suffix = "";
+        int pos = def.indexOf("XWEB/");
+        if (pos < 0) pos = def.indexOf("wxworklocal/");
+        if (pos >= 0) suffix = def.substring(pos);
+        else suffix = "wxworklocal/3.5.0 wwlocal/3.5.0 wxwork/4.0.0 appname/wxworklocal";
+        return custom + " " + suffix;
     }
 
     private static void ensureBrowserUa(Object webView) {
@@ -403,9 +1010,13 @@ public class MainHook implements IXposedHookLoadPackage {
                 sp.edit().putString(KEY_BROWSER_UA_DEFAULT, current).apply();
             }
             String ua = sp.getString(KEY_BROWSER_UA, "");
-            if (ua != null && !ua.isEmpty()) {
-                XposedHelpers.callMethod(settings, "setUserAgentString", ua);
+            String defaultUa = sp.getString(KEY_BROWSER_UA_DEFAULT, "");
+            boolean desktop = sp.getBoolean(KEY_BROWSER_UA_MODE, false);
+            String target = desktop ? BROWSER_DESKTOP_UA : composeBrowserUa(ua, defaultUa);
+            if (target != null && !target.isEmpty()) {
+                XposedHelpers.callMethod(settings, "setUserAgentString", target);
             }
+            ensureBrowserToolbar(webView);
         } catch (Throwable t) {
             log("browser ua apply err " + t);
         }
@@ -420,6 +1031,200 @@ public class MainHook implements IXposedHookLoadPackage {
                 else if (mainHandler != null) mainHandler.postDelayed(r, delay);
             } catch (Throwable ignored) {
             }
+        }
+    }
+
+    private static String browserUaTarget(SharedPreferences sp) {
+        if (sp == null) return "";
+        if (sp.getBoolean(KEY_BROWSER_UA_MODE, false)) return BROWSER_DESKTOP_UA;
+        return composeBrowserUa(sp.getString(KEY_BROWSER_UA, ""),
+                sp.getString(KEY_BROWSER_UA_DEFAULT, ""));
+    }
+
+    private static void applyBrowserUaToWebView(Object webView) {
+        try {
+            SharedPreferences sp = prefs;
+            if (sp == null && appContext != null) {
+                sp = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            }
+            String target = browserUaTarget(sp);
+            if (target == null || target.isEmpty()) return;
+            Object settings = XposedHelpers.callMethod(webView, "getSettings");
+            XposedHelpers.callMethod(settings, "setUserAgentString", target);
+            XposedHelpers.callMethod(webView, "reload");
+            log("browser ua mode desktop=" + (sp != null && sp.getBoolean(KEY_BROWSER_UA_MODE, false)));
+        } catch (Throwable t) {
+            log("browser ua mode apply err " + t);
+        }
+    }
+
+    private static void toggleBrowserUaMode(Object webView) {
+        try {
+            SharedPreferences sp = prefs;
+            if (sp == null) return;
+            boolean next = !sp.getBoolean(KEY_BROWSER_UA_MODE, false);
+            sp.edit().putBoolean(KEY_BROWSER_UA_MODE, next).apply();
+            applyBrowserUaToWebView(webView);
+            updateBrowserToolbarMode(webView, next);
+        } catch (Throwable t) {
+            log("browser ua toggle err " + t);
+        }
+    }
+
+    private static void updateBrowserToolbarMode(Object webView, boolean desktop) {
+        View bar = BROWSER_TOOLBARS.get(webView);
+        if (bar == null) return;
+        try {
+            View mode = bar.findViewWithTag("wwenhance_browser_mode");
+            if (mode instanceof TextView) {
+                ((TextView) mode).setText(desktop ? "手机版" : "电脑版");
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void updateBrowserToolbarUrl(Object webView, String url) {
+        if (url == null || url.startsWith("javascript:")) return;
+        View bar = BROWSER_TOOLBARS.get(webView);
+        if (bar == null) return;
+        try {
+            View input = bar.findViewWithTag("wwenhance_browser_url");
+            if (input instanceof EditText) {
+                String current = ((EditText) input).getText().toString();
+                if (!url.equals(current)) ((EditText) input).setText(url);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void ensureBrowserToolbar(final Object webView) {
+        if (!browserNavEnabled || !(webView instanceof View)) return;
+        final View wv = (View) webView;
+        try {
+            View existing = BROWSER_TOOLBARS.get(webView);
+            if (existing != null && existing.getParent() != null) {
+                updateBrowserToolbarUrl(webView, (String) XposedHelpers.callMethod(webView, "getUrl"));
+                updateBrowserToolbarMode(webView, prefs != null && prefs.getBoolean(KEY_BROWSER_UA_MODE, false));
+                return;
+            }
+            final Context ctx = wv.getContext();
+            final Activity activity = findActivity(ctx);
+            if (activity == null) return;
+            final LinearLayout bar = new LinearLayout(ctx);
+            bar.setOrientation(LinearLayout.HORIZONTAL);
+            bar.setGravity(Gravity.CENTER_VERTICAL);
+            bar.setBackgroundColor(0xFFF7F7F7);
+            bar.setPadding(dp(ctx, 4), dp(ctx, 2), dp(ctx, 4), dp(ctx, 2));
+            bar.setElevation(8f);
+
+            Button back = new Button(ctx);
+            back.setText("‹");
+            back.setAllCaps(false);
+            back.setTextSize(18);
+            back.setMinWidth(0);
+            back.setMinimumWidth(0);
+            back.setPadding(0, 0, 0, 0);
+            back.setOnClickListener(v -> {
+                try {
+                    XposedHelpers.callMethod(webView, "goBack");
+                } catch (Throwable t) {
+                    log("browser back err " + t);
+                }
+            });
+            bar.addView(back, new LinearLayout.LayoutParams(dp(ctx, 36), dp(ctx, 36)));
+
+            Button forward = new Button(ctx);
+            forward.setText("›");
+            forward.setAllCaps(false);
+            forward.setTextSize(18);
+            forward.setMinWidth(0);
+            forward.setMinimumWidth(0);
+            forward.setPadding(0, 0, 0, 0);
+            forward.setOnClickListener(v -> {
+                try {
+                    XposedHelpers.callMethod(webView, "goForward");
+                } catch (Throwable t) {
+                    log("browser forward err " + t);
+                }
+            });
+            bar.addView(forward, new LinearLayout.LayoutParams(dp(ctx, 36), dp(ctx, 36)));
+
+            EditText url = new EditText(ctx);
+            url.setSingleLine(true);
+            url.setHint("输入网址");
+            url.setTextSize(12);
+            url.setTag("wwenhance_browser_url");
+            url.setPadding(dp(ctx, 4), 0, dp(ctx, 4), 0);
+            url.setMinWidth(0);
+            url.setMinimumWidth(0);
+            try {
+                url.setText((String) XposedHelpers.callMethod(webView, "getUrl"));
+            } catch (Throwable ignored) {
+            }
+            bar.addView(url, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+            Button go = new Button(ctx);
+            go.setText("前往");
+            go.setAllCaps(false);
+            go.setTextSize(12);
+            go.setMinWidth(0);
+            go.setMinimumWidth(0);
+            go.setPadding(0, 0, 0, 0);
+            go.setOnClickListener(v -> {
+                try {
+                    String target = url.getText().toString().trim();
+                    if (target.isEmpty()) return;
+                    if (!target.contains("://")) target = "https://" + target;
+                    XposedHelpers.callMethod(webView, "loadUrl", target);
+                } catch (Throwable t) {
+                    log("browser url go err " + t);
+                }
+            });
+            bar.addView(go, new LinearLayout.LayoutParams(dp(ctx, 52), dp(ctx, 36)));
+
+            Button mode = new Button(ctx);
+            mode.setText(prefs != null && prefs.getBoolean(KEY_BROWSER_UA_MODE, false) ? "手机版" : "电脑版");
+            mode.setAllCaps(false);
+            mode.setTextSize(12);
+            mode.setMinWidth(0);
+            mode.setMinimumWidth(0);
+            mode.setPadding(0, 0, 0, 0);
+            mode.setTag("wwenhance_browser_mode");
+            mode.setOnClickListener(v -> toggleBrowserUaMode(webView));
+            bar.addView(mode, new LinearLayout.LayoutParams(dp(ctx, 56), dp(ctx, 36)));
+
+            ViewGroup parent = wv.getParent() instanceof ViewGroup ? (ViewGroup) wv.getParent() : null;
+            boolean attached = false;
+            if (parent instanceof LinearLayout
+                    && ((LinearLayout) parent).getOrientation() == LinearLayout.VERTICAL) {
+                parent.addView(bar, 0, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT));
+                attached = true;
+            }
+            if (!attached) {
+                View content = activity.findViewById(android.R.id.content);
+                if (content instanceof FrameLayout) {
+                    FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.WRAP_CONTENT);
+                    lp.gravity = Gravity.TOP;
+                    ((FrameLayout) content).addView(bar, lp);
+                    attached = true;
+                }
+            }
+            if (!attached && parent != null) {
+                parent.addView(bar, 0, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT));
+                attached = true;
+            }
+            if (attached) {
+                BROWSER_TOOLBARS.put(webView, bar);
+                log("browser toolbar added");
+            }
+        } catch (Throwable t) {
+            log("browser toolbar err " + t);
         }
     }
 
@@ -503,11 +1308,15 @@ public class MainHook implements IXposedHookLoadPackage {
                 if (sp == null && appContext != null) sp = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
                 String target = value;
                 if (sp != null) {
+                    String defaultUa = sp.getString(KEY_BROWSER_UA_DEFAULT, "");
                     if (value.isEmpty()) {
-                        target = sp.getString(KEY_BROWSER_UA_DEFAULT, "");
-                        sp.edit().putString(KEY_BROWSER_UA, "").apply();
+                        target = sanitizeBrowserUa(defaultUa);
+                        sp.edit().putString(KEY_BROWSER_UA, "")
+                                .putBoolean(KEY_BROWSER_UA_MODE, false).apply();
                     } else {
-                        sp.edit().putString(KEY_BROWSER_UA, value).apply();
+                        sp.edit().putString(KEY_BROWSER_UA, value)
+                                .putBoolean(KEY_BROWSER_UA_MODE, false).apply();
+                        target = composeBrowserUa(value, defaultUa);
                     }
                 }
                 if (target == null || target.isEmpty()) return;
@@ -517,6 +1326,7 @@ public class MainHook implements IXposedHookLoadPackage {
                         Object settings = XposedHelpers.callMethod(webView, "getSettings");
                         XposedHelpers.callMethod(settings, "setUserAgentString", finalTarget);
                         XposedHelpers.callMethod(webView, "reload");
+                        updateBrowserToolbarMode(webView, false);
                         log("browser ua set len=" + finalTarget.length());
                     } catch (Throwable t) {
                         log("browser ua set err " + t);
@@ -527,6 +1337,31 @@ public class MainHook implements IXposedHookLoadPackage {
             } catch (Throwable t) {
                 log("browser ua apply bridge err " + t);
             }
+        }
+    }
+
+    private static void resetBrowserUa(Activity activity) {
+        try {
+            SharedPreferences sp = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            String def = sanitizeBrowserUa(sp.getString(KEY_BROWSER_UA_DEFAULT, ""));
+            sp.edit().remove(KEY_BROWSER_UA).remove(KEY_BROWSER_UA_MODE).apply();
+            if (!def.isEmpty()) {
+                java.util.Set<Object> views = BROWSER_UA_BRIDGES.keySet();
+                for (final Object webView : new java.util.ArrayList<>(views)) {
+                    try {
+                        Object settings = XposedHelpers.callMethod(webView, "getSettings");
+                        XposedHelpers.callMethod(settings, "setUserAgentString", def);
+                        XposedHelpers.callMethod(webView, "reload");
+                        updateBrowserToolbarMode(webView, false);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            log("browser ua reset len=" + def.length());
+            android.widget.Toast.makeText(activity, def.isEmpty() ? "UA 已重置" : "UA 已重置为默认值",
+                    android.widget.Toast.LENGTH_SHORT).show();
+        } catch (Throwable t) {
+            log("browser ua reset err " + t);
         }
     }
 
@@ -693,6 +1528,38 @@ public class MainHook implements IXposedHookLoadPackage {
         }
     }
 
+    private static View findChatTitleView(Activity activity) {
+        try {
+            String title = findChatTitle(activity);
+            if (title == null || title.isEmpty()) return null;
+            View decor = activity.getWindow().getDecorView();
+            int limit = (int) (activity.getResources().getDisplayMetrics().heightPixels * 0.18f);
+            return findTextViewByText(decor, title, limit);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static View findTextViewByText(View v, String text, int yLimit) {
+        if (v == null || !v.isShown()) return null;
+        if (v instanceof TextView) {
+            CharSequence cs = ((TextView) v).getText();
+            if (cs != null && text.equals(cs.toString().trim())) {
+                int[] loc = new int[2];
+                v.getLocationOnScreen(loc);
+                if (loc[1] < yLimit) return v;
+            }
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View r = findTextViewByText(g.getChildAt(i), text, yLimit);
+                if (r != null) return r;
+            }
+        }
+        return null;
+    }
+
     private static void findChatTitleIn(View v, int[] loc, int topLimit,
                                         String[] best, float[] bestSize, int[] bestY) {
         if (v == null || !v.isShown()) return;
@@ -856,18 +1723,35 @@ public class MainHook implements IXposedHookLoadPackage {
                     }
                     try {
                         applyWatermarkVisibility(activity.getWindow().getDecorView(), hideWatermark);
+                        refreshBottomTabs(activity.getWindow().getDecorView());
+                        applyHideEnterpriseSwitch(activity.getWindow().getDecorView());
+                        applyPinnedCollapse(activity.getWindow().getDecorView());
+                        applyMultiSelectFab(activity);
+                        refreshTimeViews(activity);
                     } catch (Throwable ignored) {
                     }
                     if (mainHandler != null) {
                         mainHandler.postDelayed(() -> {
                             try {
                                 applyWatermarkVisibility(activity.getWindow().getDecorView(), hideWatermark);
+                                refreshBottomTabs(activity.getWindow().getDecorView());
+                                applyHideEnterpriseSwitch(activity.getWindow().getDecorView());
+                                applyPinnedCollapse(activity.getWindow().getDecorView());
+                                applyMultiSelectFab(activity);
+                                refreshTimeViews(activity);
+                        refreshTimeViews(activity);
                             } catch (Throwable ignored) {
                             }
                         }, 300);
                         mainHandler.postDelayed(() -> {
                             try {
                                 applyWatermarkVisibility(activity.getWindow().getDecorView(), hideWatermark);
+                                refreshBottomTabs(activity.getWindow().getDecorView());
+                                applyHideEnterpriseSwitch(activity.getWindow().getDecorView());
+                                applyPinnedCollapse(activity.getWindow().getDecorView());
+                                applyMultiSelectFab(activity);
+                                refreshTimeViews(activity);
+                        refreshTimeViews(activity);
                             } catch (Throwable ignored) {
                             }
                         }, 1200);
@@ -3102,7 +3986,19 @@ public class MainHook implements IXposedHookLoadPackage {
     }
 
     private static void hookLocalOnlyDelete() {
-        if (!localOnlyDelete) return;
+        try {
+            final Class<?> itemClazz = XposedHelpers.findClassIfExists("com.tencent.wework.common.utils.PopWindowDialogUtil$a", appClassLoader);
+            if (itemClazz != null) {
+                XposedBridge.hookAllConstructors(itemClazz, new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam param) {
+                        if (!localOnlyDelete || param.args == null || param.args.length == 0 || param.args[0] == null) return;
+                        if ("删除".equals(param.args[0].toString())) param.args[0] = "隐藏";
+                    }
+                });
+            }
+        } catch (Throwable t) {
+            log("hide label hook err " + t);
+        }
         hookDeleteAdapters();
         for (String name : new String[]{
                 "com.tencent.weworklocal.foundation.logic.ConversationService",
@@ -3454,6 +4350,66 @@ public class MainHook implements IXposedHookLoadPackage {
         wm.setChecked(sp.getBoolean(KEY_WM, true));
         box.addView(wm);
 
+        final Button resetUa = new Button(activity);
+        resetUa.setText("重置 User-Agent");
+        resetUa.setAllCaps(false);
+        box.addView(resetUa);
+        resetUa.setOnClickListener(v -> resetBrowserUa(activity));
+
+        final CheckBox browserNav = new CheckBox(activity);
+        browserNav.setText("浏览器网址栏和前进后退");
+        browserNav.setChecked(sp.getBoolean(KEY_BROWSER_NAV, true));
+        box.addView(browserNav);
+
+        final CheckBox rmUnified = new CheckBox(activity);
+        rmUnified.setText("移除底栏「统一办公」");
+        rmUnified.setChecked(sp.getBoolean(KEY_REMOVE_UNIFIED_TAB, false));
+        box.addView(rmUnified);
+
+        final CheckBox rmWorkbench = new CheckBox(activity);
+        rmWorkbench.setText("移除底栏「工作台」");
+        rmWorkbench.setChecked(sp.getBoolean(KEY_REMOVE_WORKBENCH_TAB, false));
+        box.addView(rmWorkbench);
+
+        final CheckBox openExternal = new CheckBox(activity);
+        openExternal.setText("打开链接默认使用外部浏览器");
+        openExternal.setChecked(sp.getBoolean(KEY_OPEN_EXTERNAL, false));
+        box.addView(openExternal);
+
+        final CheckBox sysCam = new CheckBox(activity);
+        sysCam.setText("拍照/录像使用系统相机");
+        sysCam.setChecked(sp.getBoolean(KEY_SYSTEM_CAMERA, false));
+        box.addView(sysCam);
+        sysCam.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            systemCamera = isChecked;
+            sp.edit().putBoolean(KEY_SYSTEM_CAMERA, isChecked).apply();
+        });
+
+        final CheckBox hideEnterprise = new CheckBox(activity);
+        hideEnterprise.setText("隐藏消息列表左侧「我的企业」切换菜单");
+        hideEnterprise.setChecked(sp.getBoolean(KEY_HIDE_ENTERPRISE, false));
+        box.addView(hideEnterprise);
+
+        final CheckBox multiSelect = new CheckBox(activity);
+        multiSelect.setText("多选消息并保存截图（含聊天标题）");
+        multiSelect.setChecked(sp.getBoolean(KEY_MULTI_SELECT, false));
+        box.addView(multiSelect);
+        final CheckBox quickHidden = new CheckBox(activity);
+        quickHidden.setText("隐藏聊天快捷按钮（截图/水印）");
+        quickHidden.setChecked(sp.getBoolean(KEY_QUICK_HIDDEN, false));
+        box.addView(quickHidden);
+
+        final CheckBox pinCollapse = new CheckBox(activity);
+        pinCollapse.setText("置顶聊天列表折叠（微信样式）");
+        pinCollapse.setChecked(sp.getBoolean(KEY_PIN_COLLAPSE, false));
+        box.addView(pinCollapse);
+
+        final android.widget.EditText pinCount = new android.widget.EditText(activity);
+        pinCount.setHint("折叠后显示的置顶数（0=全部折叠）");
+        pinCount.setText(String.valueOf(pinCollapseVisibleCount));
+        pinCount.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        box.addView(pinCount);
+
         final CheckBox alive = new CheckBox(activity);
         alive.setText("后台消息服务保活");
         alive.setChecked(sp.getBoolean(KEY_ALIVE, true));
@@ -3560,6 +4516,69 @@ public class MainHook implements IXposedHookLoadPackage {
         clientType.setChecked(sp.getBoolean(KEY_CLIENT_TYPE, true));
         box.addView(clientType);
 
+        browserNav.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            browserNavEnabled = isChecked;
+            sp.edit().putBoolean(KEY_BROWSER_NAV, isChecked).apply();
+            for (View bar : new ArrayList<>(BROWSER_TOOLBARS.values())) {
+                try {
+                    bar.setVisibility(isChecked ? View.VISIBLE : View.GONE);
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+        rmUnified.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            removeUnifiedTab = isChecked;
+            sp.edit().putBoolean(KEY_REMOVE_UNIFIED_TAB, isChecked).apply();
+            refreshBottomTabs(activity.getWindow().getDecorView());
+        });
+        rmWorkbench.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            removeWorkbenchTab = isChecked;
+            sp.edit().putBoolean(KEY_REMOVE_WORKBENCH_TAB, isChecked).apply();
+            refreshBottomTabs(activity.getWindow().getDecorView());
+        });
+        openExternal.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            openLinksExternal = isChecked;
+            sp.edit().putBoolean(KEY_OPEN_EXTERNAL, isChecked).apply();
+        });
+        hideEnterprise.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            hideEnterpriseSwitch = isChecked;
+            sp.edit().putBoolean(KEY_HIDE_ENTERPRISE, isChecked).apply();
+            applyHideEnterpriseSwitch(activity.getWindow().getDecorView());
+        });
+        quickHidden.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            quickButtonsHidden = isChecked;
+            sp.edit().putBoolean(KEY_QUICK_HIDDEN, isChecked).apply();
+            refreshQuickButtonsAll();
+        });
+        multiSelect.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            multiSelectScreenshot = isChecked;
+            sp.edit().putBoolean(KEY_MULTI_SELECT, isChecked).apply();
+            refreshQuickButtonsAll();
+            if (!isChecked) exitMultiSelectMode();
+        });
+        pinCollapse.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            pinChatCollapse = isChecked;
+            sp.edit().putBoolean(KEY_PIN_COLLAPSE, isChecked).apply();
+            applyPinnedCollapse(activity.getWindow().getDecorView());
+        });
+        pinCount.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(android.text.Editable s) {
+                try {
+                    String str = s == null ? "" : s.toString().trim();
+                    if (str.isEmpty()) return;
+                    int n = Integer.parseInt(str);
+                    n = Math.max(0, Math.min(50, n));
+                    if (n != pinCollapseVisibleCount) {
+                        pinCollapseVisibleCount = n;
+                        sp.edit().putInt(KEY_PIN_VISIBLE_COUNT, n).apply();
+                        if (pinChatCollapse) applyPinnedCollapse(activity.getWindow().getDecorView());
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        });
         anti.setOnCheckedChangeListener((buttonView, isChecked) -> {
             antiRevoke = isChecked;
             sp.edit().putBoolean(KEY_ANTI, isChecked).apply();
@@ -3972,30 +4991,30 @@ public class MainHook implements IXposedHookLoadPackage {
     private static void saveCache() throws IOException {
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
         DataOutputStream out = new DataOutputStream(bos);
+        List<MsgCache> rows = new ArrayList<>();
         synchronized (CACHE) {
-            List<MsgCache> rows = new ArrayList<>();
             for (Map.Entry<String, MsgCache> e : CACHE.entrySet()) {
                 if (e.getKey().startsWith("i:")) rows.add(e.getValue());
             }
-            out.writeInt(CACHE_MAGIC);
-            out.writeInt(3);
-            out.writeInt(rows.size());
-            for (MsgCache c : rows) {
-                out.writeLong(c.id);
-                out.writeLong(c.remoteId);
-                out.writeLong(c.convId);
-                out.writeLong(c.seq);
-                out.writeInt(c.contentType);
-                out.writeInt(c.flag);
-                writeCacheBytes(out, c.content);
-                writeCacheBytes(out, c.appinfo);
-                writeCacheString(out, c.url);
-                writeCacheObject(out, c.extraContent);
-                writeCacheObject(out, c.extras);
-                out.writeLong(c.sendTime);
-                out.writeLong(c.senderId);
-                writeCacheString(out, c.senderName);
-            }
+        }
+        out.writeInt(CACHE_MAGIC);
+        out.writeInt(3);
+        out.writeInt(rows.size());
+        for (MsgCache c : rows) {
+            out.writeLong(c.id);
+            out.writeLong(c.remoteId);
+            out.writeLong(c.convId);
+            out.writeLong(c.seq);
+            out.writeInt(c.contentType);
+            out.writeInt(c.flag);
+            writeCacheBytes(out, c.content);
+            writeCacheBytes(out, c.appinfo);
+            writeCacheString(out, c.url);
+            writeCacheObject(out, c.extraContent);
+            writeCacheObject(out, c.extras);
+            out.writeLong(c.sendTime);
+            out.writeLong(c.senderId);
+            writeCacheString(out, c.senderName);
         }
         out.flush();
         byte[] data = bos.toByteArray();
@@ -4085,6 +5104,1374 @@ public class MainHook implements IXposedHookLoadPackage {
         } catch (Throwable t) {
             log("cache object restore err " + name + " " + t);
             return null;
+        }
+    }
+
+    private static void hookSystemCamera() {
+        try {
+            Class<?> c2 = XposedHelpers.findClassIfExists("com.tencent.wework.msg.controller.CustomCameraActivity2", appClassLoader);
+            if (c2 != null) {
+                XposedBridge.hookAllMethods(c2, "t7", new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam param) {
+                        try {
+                            if (!systemCamera || param.args.length < 2 || param.args[1] == null) return;
+                            Object p = param.args[1];
+                            boolean video = false;
+                            try { video = XposedHelpers.getBooleanField(p, "needShootingVideo"); } catch (Throwable ignored) {}
+                            boolean photo = true;
+                            try { photo = XposedHelpers.getBooleanField(p, "needTakePhoto"); } catch (Throwable ignored) {}
+                            String action = (video && !photo) ? android.provider.MediaStore.ACTION_VIDEO_CAPTURE : android.provider.MediaStore.ACTION_IMAGE_CAPTURE;
+                            android.content.Intent i = new android.content.Intent(action);
+                            i.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                            param.setResult(i);
+                            log("system camera intent " + action);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+            }
+        } catch (Throwable t) {
+            log("system camera hook err " + t);
+        }
+    }
+
+    private static void hookTimeToggle() {
+        try {
+            XposedBridge.hookAllMethods(android.app.Activity.class, "dispatchTouchEvent", new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam param) {
+                    try {
+                        if (param.args.length == 0 || !(param.args[0] instanceof android.view.MotionEvent)) return;
+                        android.view.MotionEvent e = (android.view.MotionEvent) param.args[0];
+                        if (e.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) {
+                            timeDownX = e.getRawX(); timeDownY = e.getRawY(); timeMoved = false;
+                        } else if (e.getActionMasked() == android.view.MotionEvent.ACTION_MOVE) {
+                            if (Math.abs(e.getRawX() - timeDownX) > 20 || Math.abs(e.getRawY() - timeDownY) > 20) timeMoved = true;
+                        } else if (e.getActionMasked() == android.view.MotionEvent.ACTION_UP && !timeMoved) {
+                            android.app.Activity a = (android.app.Activity) param.thisObject;
+                            TextView tv = findTimeViewAt(a.getWindow().getDecorView(), e.getRawX(), e.getRawY());
+                            if (tv != null) {
+                                toggleTimeMode((android.app.Activity) param.thisObject);
+                                param.setResult(true);
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+            XposedBridge.hookAllMethods(TextView.class, "setText", new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam param) {
+                    try {
+                        if (!(param.thisObject instanceof TextView) || param.args.length == 0 || param.args[0] == null) return;
+                        TextView tv = (TextView) param.thisObject;
+                        if (Boolean.TRUE.equals(TIME_CONVERTING.get())) return;
+                        String text = param.args[0].toString().trim();
+                        if (!TIME_TEXT_PAT.matcher(text).matches()) { TIME_FULL.remove(tv); return; }
+                        TIME_ORIGINAL.put(tv, text);
+                        tv.setClickable(true);
+                        tv.setOnClickListener(v -> toggleTimeMode(topActivity == null ? null : topActivity.get()));
+                        if (fullTimeMode) {
+                            TIME_FULL.put(tv, Boolean.TRUE);
+                            TIME_CONVERTING.set(Boolean.TRUE);
+                            try { tv.setText(fullTimeText(text, tv)); } finally { TIME_CONVERTING.set(Boolean.FALSE); }
+                        } else {
+                            TIME_FULL.remove(tv);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+            log("time toggle hook installed");
+        } catch (Throwable t) {
+            log("time toggle hook err " + t);
+        }
+    }
+
+    private static void refreshTimeViews(android.app.Activity a) {
+        try {
+            if (a == null) return;
+            java.util.List<View> all = new ArrayList<>();
+            collectAllViews(a.getWindow().getDecorView(), all);
+            for (View v : all) {
+                if (!(v instanceof TextView)) continue;
+                TextView tv = (TextView) v;
+                String text = tv.getText() == null ? "" : tv.getText().toString().trim();
+                if (!TIME_TEXT_PAT.matcher(text).matches()) continue;
+                if (!TIME_ORIGINAL.containsKey(tv)) TIME_ORIGINAL.put(tv, text);
+                tv.setClickable(true);
+                tv.setOnClickListener(vv -> toggleTimeMode(topActivity == null ? null : topActivity.get()));
+                if (fullTimeMode) {
+                    TIME_FULL.put(tv, Boolean.TRUE);
+                    TIME_CONVERTING.set(Boolean.TRUE);
+                    try { tv.setText(fullTimeText(text, tv)); } finally { TIME_CONVERTING.set(Boolean.FALSE); }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void toggleTimeMode(android.app.Activity a) {
+        try {
+            fullTimeMode = !fullTimeMode;
+            if (prefs != null) prefs.edit().putBoolean(KEY_FULL_TIME, fullTimeMode).apply();
+            if (a == null) return;
+            java.util.List<View> all = new ArrayList<>();
+            collectAllViews(a.getWindow().getDecorView(), all);
+            for (View v : all) {
+                if (!(v instanceof TextView)) continue;
+                TextView tv = (TextView) v;
+                String orig = TIME_ORIGINAL.get(tv);
+                if (orig == null) {
+                    CharSequence cur = tv.getText();
+                    if (cur == null) continue;
+                    String c = cur.toString().trim();
+                    if (!TIME_TEXT_PAT.matcher(c).matches()) continue;
+                    orig = c;
+                    TIME_ORIGINAL.put(tv, orig);
+                    tv.setClickable(true);
+                    tv.setOnClickListener(vv -> toggleTimeMode(topActivity == null ? null : topActivity.get()));
+                }
+                TIME_CONVERTING.set(Boolean.TRUE);
+                try {
+                    if (fullTimeMode) {
+                        TIME_FULL.put(tv, Boolean.TRUE);
+                        tv.setText(fullTimeText(orig, tv));
+                    } else {
+                        TIME_FULL.remove(tv);
+                        tv.setText(orig);
+                    }
+                } finally { TIME_CONVERTING.set(Boolean.FALSE); }
+            }
+            log("time mode global=" + fullTimeMode);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static TextView findTimeViewAt(View v, float rawX, float rawY) {
+        if (v == null || v.getVisibility() != View.VISIBLE) return null;
+        if (v instanceof TextView) {
+            TextView tv = (TextView) v;
+            CharSequence cs = tv.getText();
+            if (cs != null && TIME_TEXT_PAT.matcher(cs.toString().trim()).matches()) {
+                int[] loc = new int[2];
+                tv.getLocationOnScreen(loc);
+                if (rawX >= loc[0] && rawX <= loc[0] + tv.getWidth()
+                        && rawY >= loc[1] && rawY <= loc[1] + tv.getHeight()) return tv;
+            }
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = g.getChildCount() - 1; i >= 0; i--) {
+                TextView r = findTimeViewAt(g.getChildAt(i), rawX, rawY);
+                if (r != null) return r;
+            }
+        }
+        return null;
+    }
+
+    private static String findDatePrefixNear(View tv) {
+        try {
+            View cur = tv;
+            for (int depth = 0; depth < 2 && cur != null; depth++) {
+                ViewParent p = cur.getParent();
+                if (!(p instanceof ViewGroup)) break;
+                ViewGroup g = (ViewGroup) p;
+                if (g.getChildCount() > 12) break;
+                java.util.List<View> all = new ArrayList<>();
+                collectAllViews(g, all);
+                for (View v : all) {
+                    if (v == tv || !(v instanceof TextView)) continue;
+                    CharSequence cs = ((TextView) v).getText();
+                    if (cs == null) continue;
+                    String t = cs.toString().trim();
+                    if (t.matches("^(昨天|星期[一二三四五六日天]|\\d{4}年\\d{1,2}月\\d{1,2}日|\\d{1,2}月\\d{1,2}日|\\d{2,4}[/-]\\d{1,2}[/-]\\d{1,2}|\\d{1,2}[/-]\\d{1,2})$")) {
+                        return t;
+                    }
+                }
+                cur = g;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static String fullTimeText(String text, View ctx) {
+        try {
+            String originalText = text.trim();
+            java.util.regex.Matcher m = TIME_TEXT_PAT.matcher(originalText);
+            if (!m.matches()) return text;
+            if (m.group(1) == null) {
+                if (ctx == null) return text;
+                String p = findDatePrefixNear(ctx);
+                if (p != null) {
+                    originalText = p + " " + originalText;
+                    m = TIME_TEXT_PAT.matcher(originalText);
+                    if (!m.matches()) return text;
+                }
+            }
+            java.util.Calendar c = java.util.Calendar.getInstance();
+            String prefix = m.group(1);
+            int hour = Integer.parseInt(m.group(2));
+            int minute = Integer.parseInt(m.group(3));
+            if (prefix != null) {
+                if (prefix.equals("昨天")) {
+                    c.add(java.util.Calendar.DAY_OF_YEAR, -1);
+                } else if (prefix.startsWith("星期")) {
+                    int target = "一二三四五六日天".indexOf(prefix.charAt(2));
+                    if (target >= 5) target = 0;
+                    int today = c.get(java.util.Calendar.DAY_OF_WEEK) - 1;
+                    int diff = (today - target + 7) % 7;
+                    c.add(java.util.Calendar.DAY_OF_YEAR, -diff);
+                } else if (prefix.contains("年")) {
+                    java.util.regex.Matcher d = java.util.regex.Pattern.compile("(\\d{4})年(\\d{1,2})月(\\d{1,2})日").matcher(prefix);
+                    if (d.matches()) c.set(Integer.parseInt(d.group(1)), Integer.parseInt(d.group(2)) - 1, Integer.parseInt(d.group(3)));
+                } else if (prefix.endsWith("日") && prefix.contains("月")) {
+                    java.util.regex.Matcher d = java.util.regex.Pattern.compile("(\\d{1,2})月(\\d{1,2})日").matcher(prefix);
+                    if (d.matches()) c.set(c.get(java.util.Calendar.YEAR), Integer.parseInt(d.group(1)) - 1, Integer.parseInt(d.group(2)));
+                } else {
+                    java.util.regex.Matcher d = java.util.regex.Pattern.compile("(\\d{2,4})[/-](\\d{1,2})[/-](\\d{1,2})").matcher(prefix);
+                    if (d.matches()) {
+                        int y = Integer.parseInt(d.group(1));
+                        if (y < 100) y += 2000;
+                        c.set(y, Integer.parseInt(d.group(2)) - 1, Integer.parseInt(d.group(3)));
+                    } else {
+                        d = java.util.regex.Pattern.compile("(\\d{1,2})[月/](\\d{1,2})").matcher(prefix);
+                        if (d.matches()) c.set(c.get(java.util.Calendar.YEAR), Integer.parseInt(d.group(1)) - 1, Integer.parseInt(d.group(2)));
+                    }
+                }
+            }
+            c.set(java.util.Calendar.HOUR_OF_DAY, hour);
+            c.set(java.util.Calendar.MINUTE, minute);
+            c.set(java.util.Calendar.SECOND, 0);
+            c.set(java.util.Calendar.MILLISECOND, 0);
+            return new java.text.SimpleDateFormat("yyyy/MM/dd HH:mm", java.util.Locale.CHINA).format(c.getTime());
+        } catch (Throwable ignored) {
+            return text;
+        }
+    }
+
+    private static void hookPinCollapse() {
+        for (String name : new String[]{
+                "com.tencent.wework.msg.views.ConversationListBaseItemViewV2",
+                "com.tencent.wework.msg.views.ConversationListBaseItemView"}) {
+            try {
+                Class<?> clazz = XposedHelpers.findClassIfExists(name, appClassLoader);
+                if (clazz == null) continue;
+                XposedBridge.hookAllMethods(clazz, "setStickied", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        try {
+                            View v = (View) param.thisObject;
+                            boolean stickied = param.args.length > 0 && Boolean.TRUE.equals(param.args[0]);
+                            if (stickied) PINNED_VIEWS.put(v, Boolean.TRUE);
+                            else PINNED_VIEWS.remove(v);
+                            if (mainHandler != null) mainHandler.postDelayed(() -> {
+                                try {
+                                    if (topActivity != null && topActivity.get() != null) {
+                                        applyPinnedCollapse(topActivity.get().getWindow().getDecorView());
+                                    }
+                                } catch (Throwable ignored) {
+                                }
+                            }, 80);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+                log("pin collapse hook installed " + name);
+            } catch (Throwable t) {
+                log("pin collapse hook err " + t);
+            }
+        }
+    }
+
+    private static void applyPinnedCollapse(View root) {
+        if (root == null || pinApplying) return;
+        pinApplying = true;
+        try {
+            final List<View> rows = new ArrayList<>();
+            collectConversationRows(root, rows);
+            if (!pinChatCollapse) {
+                removePinHeader();
+                maxPinnedCount = 0;
+                pinPinnedBase = -1;
+                for (View row : rows) row.setVisibility(View.VISIBLE);
+                return;
+            }
+            int pinned = 0;
+            for (View row : rows) if (Boolean.TRUE.equals(PINNED_VIEWS.get(row))) pinned++;
+            if (pinned == 0 && maxPinnedCount == 0) {
+                removePinHeader();
+                pinPinnedBase = -1;
+                for (View row : rows) row.setVisibility(View.VISIBLE);
+                return;
+            }
+            if (pinned > maxPinnedCount) maxPinnedCount = pinned;
+            View recycler = null;
+            for (View row : rows) {
+                ViewParent p = row.getParent();
+                while (p instanceof View) {
+                    if (p.getClass().getName().contains("RecyclerView")) {
+                        recycler = (View) p;
+                        break;
+                    }
+                    p = p.getParent();
+                }
+                if (recycler != null) break;
+            }
+            if (recycler == null || !(recycler.getParent() instanceof ViewGroup)) return;
+            if (!PIN_SCROLL_HOOKED.containsKey(recycler)) {
+                PIN_SCROLL_HOOKED.put(recycler, Boolean.TRUE);
+                final View rvRef = recycler;
+                recycler.getViewTreeObserver().addOnScrollChangedListener(() -> {
+                    try { applyPinnedCollapse(rvRef.getRootView()); } catch (Throwable ignored) {}
+                });
+                recycler.getViewTreeObserver().addOnPreDrawListener(() -> {
+                    try { applyPinnedCollapse(rvRef.getRootView()); } catch (Throwable ignored) {}
+                    return true;
+                });
+            }
+            ViewGroup parent = (ViewGroup) recycler.getParent();
+            if (pinHeader == null || pinHeader.getParent() != parent) {
+                removePinHeader();
+                final TextView h = new TextView(root.getContext());
+                h.setTextSize(13);
+                h.setTextColor(0xFF666666);
+                h.setBackgroundColor(0xFFF2F2F2);
+                int pad = dp(root.getContext(), 12);
+                h.setPadding(dp(root.getContext(), 16), 0, pad, 0);
+                h.setGravity(Gravity.CENTER_VERTICAL);
+                h.setClickable(true);
+                h.setOnClickListener(v -> {
+                    pinnedCollapsed = !pinnedCollapsed;
+                    if (prefs != null) prefs.edit().putBoolean(KEY_PIN_COLLAPSED, pinnedCollapsed).apply();
+                    applyPinnedCollapse(root);
+                });
+                int height = dp(root.getContext(), 38);
+                if (parent instanceof FrameLayout || parent instanceof RelativeLayout) {
+                    FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, height, Gravity.TOP);
+                    parent.addView(h, lp);
+                    pinRecyclerOldPadding = recycler.getPaddingTop();
+                    recycler.setPadding(recycler.getPaddingLeft(), pinRecyclerOldPadding + height,
+                            recycler.getPaddingRight(), recycler.getPaddingBottom());
+                    try { ((ViewGroup) recycler).setClipToPadding(false); } catch (Throwable ignored) {}
+                } else {
+                    parent.addView(h, 0, new ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, height));
+                }
+                pinHeader = h;
+                pinRecycler = recycler;
+            }
+            if (lastListRoot != root) {
+                lastListRoot = root;
+                final View rv = recycler;
+                rv.post(() -> { try { XposedHelpers.callMethod(rv, "scrollToPosition", 0); } catch (Throwable ignored) {} });
+            }
+            int headerHeight = dp(root.getContext(), 38);
+            View banner = findPinBannerRow(root, recycler);
+            if (banner != null) {
+                Integer origH = PIN_BANNER_HEIGHT.get(banner);
+                if (origH == null || origH <= 0) {
+                    origH = banner.getHeight();
+                    if (origH <= 0) origH = dp(root.getContext(), 36);
+                    PIN_BANNER_HEIGHT.put(banner, origH);
+                }
+                pinBannerRow = banner;
+                if (pinHeader != null) {
+                    pinHeader.setElevation(30f);
+                    try { pinHeader.bringToFront(); } catch (Throwable ignored) {}
+                    pinHeader.setTranslationY(recycler.getTop() - verticalScrollOffset(recycler));
+                }
+            } else if (pinHeader != null) {
+                pinHeader.setTranslationY(recycler.getTop() - verticalScrollOffset(recycler));
+            }
+            ((TextView) pinHeader).setText("置顶聊天 (" + maxPinnedCount + ")  " + (pinnedCollapsed ? "展开" : "收起"));
+            int minPinnedPos = Integer.MAX_VALUE;
+            for (View r : rows) {
+                if (!Boolean.TRUE.equals(PINNED_VIEWS.get(r))) continue;
+                try {
+                    Object pos = XposedHelpers.callMethod(recycler, "getChildAdapterPosition", r);
+                    if (pos instanceof Number) minPinnedPos = Math.min(minPinnedPos, ((Number) pos).intValue());
+                } catch (Throwable ignored) {
+                }
+            }
+            if (minPinnedPos != Integer.MAX_VALUE && (pinPinnedBase < 0 || minPinnedPos < pinPinnedBase)) {
+                pinPinnedBase = minPinnedPos;
+            }
+            int pinnedIndex = 0;
+            for (View row : rows) {
+                restoreRowHeight(row);
+                row.setVisibility(View.VISIBLE);
+                boolean isPinned = Boolean.TRUE.equals(PINNED_VIEWS.get(row));
+                int adapterPos = -1;
+                try {
+                    Object pos = XposedHelpers.callMethod(recycler, "getChildAdapterPosition", row);
+                    if (pos instanceof Number) adapterPos = ((Number) pos).intValue();
+                } catch (Throwable ignored) {
+                }
+                boolean beyondByPos = adapterPos >= 0 && pinPinnedBase >= 0 && maxPinnedCount > 0
+                        && (adapterPos - pinPinnedBase) >= Math.max(0, pinCollapseVisibleCount)
+                        && (adapterPos - pinPinnedBase) < maxPinnedCount;
+                boolean beyond = beyondByPos || (isPinned && adapterPos < 0 && pinnedIndex >= Math.max(0, pinCollapseVisibleCount));
+                if (pinnedCollapsed && beyond) {
+                    row.setVisibility(View.INVISIBLE);
+                    ViewGroup.LayoutParams lp = row.getLayoutParams();
+                    if (lp != null) {
+                        ROW_ORIGINAL_HEIGHT.put(row, lp.height);
+                        lp.height = 0;
+                        row.setLayoutParams(lp);
+                    }
+                }
+                if (isPinned) pinnedIndex++;
+            }
+            recycler.requestLayout();
+            recycler.invalidate();
+            try { recycler.requestLayout(); } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            log("pin collapse apply err " + t);
+        } finally {
+            pinApplying = false;
+        }
+    }
+
+    private static int verticalScrollOffset(View v) {
+        try {
+            Object o = XposedHelpers.callMethod(v, "computeVerticalScrollOffset");
+            if (o instanceof Number) return ((Number) o).intValue();
+        } catch (Throwable ignored) {
+        }
+        return v == null ? 0 : v.getScrollY();
+    }
+
+    private static void hookPinnedBannerCloseConfirm() {
+        try {
+            XposedBridge.hookAllMethods(View.class, "setOnClickListener", new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam param) {
+                    try {
+                        if (Boolean.TRUE.equals(BANNER_CLOSE_HOOK.get())) return;
+                        View v = (View) param.thisObject;
+                        if (param.args.length == 0 || param.args[0] == null) return;
+                        if (!(param.args[0] instanceof View.OnClickListener)) return;
+                        if (param.args[0] instanceof ConfirmBannerCloseListener) return;
+                        if (!isPinnedBannerClose(v)) return;
+                        BANNER_CLOSE_HOOK.set(Boolean.TRUE);
+                        try {
+                            v.setOnClickListener(new ConfirmBannerCloseListener((View.OnClickListener) param.args[0]));
+                        } finally {
+                            BANNER_CLOSE_HOOK.set(Boolean.FALSE);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+            log("pinned banner close confirm hook installed");
+        } catch (Throwable t) {
+            log("pinned banner close confirm hook err " + t);
+        }
+    }
+
+    private static boolean isPinnedBannerClose(View v) {
+        try {
+            if (v == null) return false;
+            android.content.Context c = v.getContext();
+            int lim = dp(c, 72);
+            if (v.getWidth() > lim || v.getHeight() > lim) return false;
+            String desc = v.getContentDescription() == null ? "" : v.getContentDescription().toString();
+            if (!desc.contains("关闭") && !desc.contains("取消") && !(v instanceof android.widget.ImageView)) {
+                // still allow small clickable text like ×
+            }
+            View cur = v;
+            for (int depth = 0; depth < 7 && cur != null; depth++) {
+                if (cur instanceof ViewGroup) {
+                    if (containsPinnedBannerText((ViewGroup) cur, 0)) return true;
+                }
+                ViewParent p = cur.getParent();
+                cur = p instanceof View ? (View) p : null;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private static boolean containsPinnedBannerText(ViewGroup g, int depth) {
+        if (g == null || depth > 5) return false;
+        for (int i = 0; i < g.getChildCount(); i++) {
+            View ch = g.getChildAt(i);
+            if (ch instanceof TextView) {
+                CharSequence cs = ((TextView) ch).getText();
+                if (cs != null) {
+                    String t = cs.toString();
+                    if (t.contains("置顶了") || t.contains("置顶消息")) return true;
+                }
+            }
+            if (ch instanceof ViewGroup && containsPinnedBannerText((ViewGroup) ch, depth + 1)) return true;
+        }
+        return false;
+    }
+
+    private static final class ConfirmBannerCloseListener implements View.OnClickListener {
+        private final View.OnClickListener original;
+        ConfirmBannerCloseListener(View.OnClickListener original) { this.original = original; }
+        @Override public void onClick(View v) {
+            try {
+                final Activity a = topActivity == null ? null : topActivity.get();
+                if (a == null) { original.onClick(v); return; }
+                new android.app.AlertDialog.Builder(a)
+                        .setTitle("关闭置顶消息")
+                        .setMessage("确定关闭置顶消息吗？")
+                        .setPositiveButton("确定", (d, w) -> { try { original.onClick(v); } catch (Throwable ignored) {} })
+                        .setNegativeButton("取消", null)
+                        .show();
+            } catch (Throwable t) {
+                try { original.onClick(v); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private static View findPinBannerRow(View root, View recycler) {
+        if (root == null || recycler == null) return null;
+        try {
+            java.util.List<View> all = new ArrayList<>();
+            collectAllViews(root, all);
+            for (View v : all) {
+                if (v instanceof TextView && ((TextView) v).getText() != null
+                        && ((TextView) v).getText().toString().contains("多设备已登录")) {
+                    View cur = v;
+                    while (cur.getParent() instanceof View && cur.getParent() != recycler) cur = (View) cur.getParent();
+                    if (cur.getParent() == recycler) return cur;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static void collectAllViews(View v, java.util.List<View> out) {
+        if (v == null) return;
+        out.add(v);
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) collectAllViews(g.getChildAt(i), out);
+        }
+    }
+
+    private static void removePinHeader() {
+        try {
+            if (pinBannerRow != null) {
+                Integer origH = PIN_BANNER_HEIGHT.remove(pinBannerRow);
+                if (origH != null) {
+                    ViewGroup.LayoutParams blp = pinBannerRow.getLayoutParams();
+                    if (blp != null) { blp.height = origH; pinBannerRow.setLayoutParams(blp); }
+                }
+                pinBannerRow = null;
+            }
+            if (pinHeader != null) {
+                ViewParent p = pinHeader.getParent();
+                if (p instanceof ViewGroup) ((ViewGroup) p).removeView(pinHeader);
+                pinHeader = null;
+            }
+            if (pinRecycler != null && pinRecyclerOldPadding >= 0) {
+                if (pinRecycler instanceof ViewGroup) {
+                    pinRecycler.setPadding(pinRecycler.getPaddingLeft(), pinRecyclerOldPadding,
+                            pinRecycler.getPaddingRight(), pinRecycler.getPaddingBottom());
+                }
+                pinRecycler = null;
+                pinRecyclerOldPadding = -1;
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void restoreRowHeight(View row) {
+        try {
+            Integer h = ROW_ORIGINAL_HEIGHT.remove(row);
+            if (h != null) {
+                ViewGroup.LayoutParams lp = row.getLayoutParams();
+                if (lp != null) {
+                    lp.height = h;
+                    row.setLayoutParams(lp);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void collectConversationRows(View v, List<View> out) {
+        if (v == null) return;
+        String n = v.getClass().getName();
+        if (n.startsWith("com.tencent.wework.msg.views.ConversationListBaseItemView")) out.add(v);
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) collectConversationRows(g.getChildAt(i), out);
+        }
+    }
+
+    private static void hookMultiSelectMenu() {
+        try {
+            Class<?> companion = XposedHelpers.findClassIfExists(
+                    "com.tencent.wework.common.utils.PopWindowDialogUtil$Companion", appClassLoader);
+            if (companion == null) return;
+            for (String method : new String[]{"m", "l"}) {
+                XposedBridge.hookAllMethods(companion, method, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        try {
+                            if (!multiSelectScreenshot) return;
+                            List items = null;
+                            for (Object arg : param.args) {
+                                if (arg instanceof List) items = (List) arg;
+                            }
+                            if (items == null) return;
+                            boolean chatMenu = false;
+                            boolean hasCustomMulti = false;
+                            for (Object it : items) {
+                                try {
+                                    String s = "";
+                                    for (String gm : new String[]{"a", "b"}) {
+                                        try {
+                                            Object t = XposedHelpers.callMethod(it, gm);
+                                            if (t instanceof CharSequence) s = s + " " + t;
+                                        } catch (Throwable ignored) {
+                                        }
+                                    }
+                                    if (s.contains("复制") || s.contains("转发") || s.contains("收藏")) chatMenu = true;
+                                    if (s.contains("多选截图")) hasCustomMulti = true;
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                            if (!chatMenu || hasCustomMulti) return;
+                            Class<?> itemCls = XposedHelpers.findClass(
+                                    "com.tencent.wework.common.utils.PopWindowDialogUtil$a", appClassLoader);
+                            java.lang.reflect.Constructor<?> ctor = itemCls.getDeclaredConstructor(
+                                    String.class, Runnable.class);
+                            ctor.setAccessible(true);
+                            Object item = ctor.newInstance("多选截图", (Runnable) MainHook::enterMultiSelectMode);
+                            items.add(item);
+                            log("multi select menu added via " + method);
+                        } catch (Throwable t) {
+                            log("multi select menu err " + t);
+                        }
+                    }
+                });
+            }
+            log("multi select menu hook installed");
+        } catch (Throwable t) {
+            log("multi select menu hook err " + t);
+        }
+    }
+
+    private static void applyMultiSelectFab(android.app.Activity a) {
+        try {
+            if (a == null) return;
+            View root = a.getWindow().getDecorView();
+            boolean chat = findViewByClassPart(root, "EmojiconEditText") != null
+                    || findViewByClassPart(root, "ChatInput") != null;
+            if (!chat) {
+                quickButtonsTempHidden = false;
+                restoreTempWatermarkIfNeeded();
+                removeQuickBar();
+                return;
+            }
+            LinearLayout bar = (multiFab instanceof LinearLayout) ? (LinearLayout) multiFab : null;
+            if (bar == null || bar.getParent() != root || bar.getChildCount() != (multiSelectScreenshot ? 2 : 1)) {
+                removeQuickBar();
+                bar = new LinearLayout(root.getContext());
+                bar.setOrientation(LinearLayout.HORIZONTAL);
+                bar.setBackgroundColor(0);
+                bar.setElevation(30f);
+                if (multiSelectScreenshot) {
+                    TextView shot = makeQuickButton(root.getContext(), "截图", v -> enterMultiSelectMode());
+                    bar.addView(shot);
+                }
+                TextView wm = makeQuickButton(root.getContext(), "水印", v -> toggleWatermarkTemporary());
+                bar.addView(wm);
+                multiFab = bar;
+                if (root instanceof ViewGroup) {
+                    FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                            Gravity.TOP | Gravity.END);
+                    ((ViewGroup) root).addView(bar, lp);
+                }
+            }
+            bar.setVisibility(View.VISIBLE);
+            bar.setAlpha((quickButtonsHidden || quickButtonsTempHidden) ? 0f : 1f);
+            bar.setElevation(30f);
+            try { bar.bringToFront(); } catch (Throwable ignored) {}
+            if (!(bar.getLayoutParams() instanceof FrameLayout.LayoutParams)) return;
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) bar.getLayoutParams();
+            lp.gravity = Gravity.TOP | Gravity.END;
+            int top = dp(root.getContext(), 78);
+            int right = dp(root.getContext(), 12);
+            try {
+                int id = root.getResources().getIdentifier("jpj", "id", root.getContext().getPackageName());
+                View info = id == 0 ? null : root.findViewById(id);
+                if (info != null) {
+                    int[] rl = new int[2], il = new int[2];
+                    root.getLocationOnScreen(rl);
+                    info.getLocationOnScreen(il);
+                    int infoTop = il[1] - rl[1];
+                    int infoLeft = il[0] - rl[0];
+                    int bh = bar.getMeasuredHeight() > 0 ? bar.getMeasuredHeight() : dp(root.getContext(), 28);
+                    top = infoTop + Math.max(0, (info.getHeight() - bh) / 2);
+                    right = Math.max(dp(root.getContext(), 4), root.getWidth() - infoLeft + dp(root.getContext(), 6));
+                }
+            } catch (Throwable ignored) {
+            }
+            lp.topMargin = top;
+            lp.rightMargin = right;
+            bar.setLayoutParams(lp);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static TextView makeQuickButton(android.content.Context ctx, String text, View.OnClickListener click) {
+        TextView b = new TextView(ctx);
+        b.setText(text);
+        b.setTextSize(12);
+        b.setTextColor(0xFF1A73E8);
+        b.setPadding(dp(ctx, 8), dp(ctx, 4), dp(ctx, 8), dp(ctx, 4));
+        b.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+        b.setClickable(true);
+        b.setFocusable(true);
+        b.setOnClickListener(click);
+        b.setOnLongClickListener(v -> {
+            quickButtonsTempHidden = true;
+            if (multiFab != null) multiFab.setAlpha(0f);
+            return true;
+        });
+        return b;
+    }
+
+    private static void removeQuickBar() {
+        if (multiFab != null) {
+            ViewParent p = multiFab.getParent();
+            if (p instanceof ViewGroup) ((ViewGroup) p).removeView(multiFab);
+            multiFab = null;
+        }
+    }
+
+    private static void refreshQuickButtonsAll() {
+        if (mainHandler == null) return;
+        mainHandler.post(() -> {
+            try {
+                java.util.List<WeakReference<Activity>> snapshot;
+                synchronized (ACTIVITIES) { snapshot = new ArrayList<>(ACTIVITIES); }
+                for (WeakReference<Activity> ref : snapshot) {
+                    Activity a = ref.get();
+                    if (a != null && !a.isFinishing()) applyMultiSelectFab(a);
+                }
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    private static void toggleWatermarkTemporary() {
+        try {
+            watermarkTempChanged = true;
+            hideWatermark = !hideWatermark;
+            refreshWatermarkUi();
+            if (!hideWatermark) {
+                Activity a = topActivity == null ? null : topActivity.get();
+                if (a != null && !a.isFinishing()) {
+                    try { XposedHelpers.callMethod(a, "showWaterMaskWindow"); } catch (Throwable ignored) {}
+                    try { XposedHelpers.callMethod(a, "updateWaterMaskWindow"); } catch (Throwable ignored) {}
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void restoreTempWatermarkIfNeeded() {
+        if (!watermarkTempChanged) return;
+        watermarkTempChanged = false;
+        try {
+            if (prefs != null) hideWatermark = prefs.getBoolean(KEY_WM, true);
+            refreshWatermarkUi();
+        } catch (Throwable ignored) {}
+    }
+
+    private static final class ConfirmActionRunnable implements Runnable {
+        private final String title;
+        private final String message;
+        private final Runnable action;
+        ConfirmActionRunnable(String title, String message, Runnable action) {
+            this.title = title;
+            this.message = message;
+            this.action = action;
+        }
+        @Override public void run() {
+            try {
+                final Activity a = topActivity == null ? null : topActivity.get();
+                if (a == null) { action.run(); return; }
+                new android.app.AlertDialog.Builder(a)
+                        .setTitle(title)
+                        .setMessage(message)
+                        .setPositiveButton("确定", (d, w) -> { try { action.run(); } catch (Throwable ignored) {} })
+                        .setNegativeButton("取消", null)
+                        .show();
+            } catch (Throwable t) {
+                try { action.run(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private static void hookHideEnterpriseSwitch() {
+        try {
+            XposedBridge.hookAllMethods(android.app.Activity.class, "dispatchTouchEvent", new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam param) {
+                    try {
+                        if (!hideEnterpriseSwitch || param.args.length == 0 || !(param.args[0] instanceof android.view.MotionEvent)) return;
+                        android.app.Activity a = (android.app.Activity) param.thisObject;
+                        if (findViewByClassPart(a.getWindow().getDecorView(), "MainBottomTabView") == null) return;
+                        android.view.MotionEvent e = (android.view.MotionEvent) param.args[0];
+                        if (e.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) {
+                            edgeSwipeStartX = e.getX(); edgeSwipeStartY = e.getY(); edgeSwipeBlocking = true;
+                        } else if (edgeSwipeBlocking && e.getActionMasked() == android.view.MotionEvent.ACTION_MOVE
+                                && e.getX() - edgeSwipeStartX > 30
+                                && Math.abs(e.getX() - edgeSwipeStartX) > Math.abs(e.getY() - edgeSwipeStartY)) {
+                            param.setResult(true);
+                        } else if (e.getActionMasked() == android.view.MotionEvent.ACTION_UP
+                                || e.getActionMasked() == android.view.MotionEvent.ACTION_CANCEL) {
+                            if (edgeSwipeBlocking) { edgeSwipeBlocking = false; }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            log("hide enterprise swipe hook err " + t);
+        }
+        log("hide enterprise hook installed");
+    }
+
+    private static boolean findEnterpriseSwitch(View v, int[] size, Activity a) {
+        if (v == null) return false;
+        try {
+            CharSequence cd = v.getContentDescription();
+            String cs = cd == null ? "" : cd.toString();
+            boolean match = cs.contains("我的企业") || cs.contains("切换企业") || cs.contains("企业切换");
+            if (!match && v instanceof TextView) {
+                CharSequence t = ((TextView) v).getText();
+                String s = t == null ? "" : t.toString();
+                match = s.equals("我的企业") || s.equals("切换企业");
+            }
+            if (match && v.isClickable()) {
+                int[] loc = new int[2];
+                v.getLocationOnScreen(loc);
+                if (loc[1] < size[1] * 0.22f) return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                if (findEnterpriseSwitch(g.getChildAt(i), size, a)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static void applyHideEnterpriseSwitch(View root) {
+        if (root == null) return;
+        try {
+            if (!hideEnterpriseSwitch) {
+                for (Map.Entry<View, Integer> e : new ArrayList<>(HIDDEN_ENTERPRISE_VIEWS.entrySet())) {
+                    try { e.getKey().setVisibility(e.getValue()); } catch (Throwable ignored) {}
+                }
+                HIDDEN_ENTERPRISE_VIEWS.clear();
+                return;
+            }
+            int[] size = new int[2];
+            root.getLocationOnScreen(new int[2]);
+            size[0] = root.getWidth();
+            size[1] = root.getHeight();
+            Activity a = topActivity == null ? null : topActivity.get();
+            if (a == null) return;
+            boolean found = findEnterpriseSwitch(root, size, a);
+            if (!found) {
+                boolean hasTabs = false;
+                View bottom = findViewByClassPart(root, "MainBottomTabView");
+                hasTabs = bottom != null;
+                if (!hasTabs) return;
+                int[] rloc = new int[2];
+                root.getLocationOnScreen(rloc);
+                View best = null;
+                int bestX = Integer.MAX_VALUE;
+                List<View> all = new ArrayList<>();
+                collectClickableViews(root, all);
+                for (View v : all) {
+                    int[] loc = new int[2];
+                    v.getLocationOnScreen(loc);
+                    int x = loc[0] - rloc[0];
+                    int y = loc[1] - rloc[1];
+                    if (x >= 0 && x < size[0] * 0.22f && y < size[1] * 0.18f
+                            && v.getWidth() > 0 && v.getHeight() > 0 && v.isClickable()
+                            && (v instanceof android.widget.ImageView || v instanceof TextView)) {
+                        if (x < bestX) { bestX = x; best = v; }
+                    }
+                }
+                if (best != null) {
+                    HIDDEN_ENTERPRISE_VIEWS.put(best, best.getVisibility());
+                    best.setVisibility(View.GONE);
+                    log("hide enterprise fallback=" + best.getClass().getName());
+                    return;
+                }
+            }
+            if (found) hideEnterpriseView(root, size);
+        } catch (Throwable t) {
+            log("hide enterprise err " + t);
+        }
+    }
+
+    private static void hideEnterpriseView(View v, int[] size) {
+        try {
+            CharSequence cd = v.getContentDescription();
+            String cs = cd == null ? "" : cd.toString();
+            boolean match = cs.contains("我的企业") || cs.contains("切换企业") || cs.contains("企业切换");
+            if (!match && v instanceof TextView) {
+                CharSequence t = ((TextView) v).getText();
+                String s = t == null ? "" : t.toString();
+                match = s.equals("我的企业") || s.equals("切换企业");
+            }
+            if (match && v.isClickable()) {
+                int[] loc = new int[2];
+                v.getLocationOnScreen(loc);
+                if (loc[1] < size[1] * 0.22f) {
+                    if (!HIDDEN_ENTERPRISE_VIEWS.containsKey(v)) HIDDEN_ENTERPRISE_VIEWS.put(v, v.getVisibility());
+                    v.setVisibility(View.GONE);
+                    log("hide enterprise view=" + v.getClass().getName() + " desc=" + cs);
+                    return;
+                }
+            }
+            if (v instanceof ViewGroup) {
+                ViewGroup g = (ViewGroup) v;
+                for (int i = 0; i < g.getChildCount(); i++) hideEnterpriseView(g.getChildAt(i), size);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static View findViewByClassPart(View v, String part) {
+        if (v == null) return null;
+        if (v.getClass().getName().contains(part)) return v;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View r = findViewByClassPart(g.getChildAt(i), part);
+                if (r != null) return r;
+            }
+        }
+        return null;
+    }
+
+    private static void collectClickableViews(View v, List<View> out) {
+        if (v == null) return;
+        if (v.isClickable()) out.add(v);
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) collectClickableViews(g.getChildAt(i), out);
+        }
+    }
+
+    private static boolean launchExternalBrowser(Object webView, String url) {
+        try {
+            Context ctx = webView instanceof View ? ((View) webView).getContext() : appContext;
+            Activity a = findActivity(ctx);
+            if (a == null && topActivity != null) a = topActivity.get();
+            android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_VIEW,
+                    android.net.Uri.parse(url));
+            i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+            if (a != null) a.startActivity(i);
+            else if (appContext != null) appContext.startActivity(i);
+            else return false;
+            if (a != null) {
+                final Activity finished = a;
+                String cn = a.getClass().getName();
+                if (cn.contains("Web") || cn.contains("web")) {
+                    if (mainHandler != null) mainHandler.postDelayed(() -> {
+                        try { finished.finish(); } catch (Throwable ignored) {}
+                    }, 300);
+                }
+            }
+            return true;
+        } catch (Throwable t) {
+            log("external browser err " + t);
+            return false;
+        }
+    }
+
+    private static void enterMultiSelectMode() {
+        try {
+            Activity a = topActivity == null ? null : topActivity.get();
+            if (a == null) return;
+            View root = a.getWindow().getDecorView();
+            if (multiSelectMode) return;
+            MULTI_ROWS.clear();
+            MULTI_SELECTED.clear();
+            MULTI_SELECTED_KEYS.clear();
+            MULTI_ROW_KEYS.clear();
+            clearMultiBitmaps();
+            collectMessageRows(root, MULTI_ROWS);
+            if (MULTI_ROWS.isEmpty()) {
+                android.widget.Toast.makeText(a, "当前没有可选消息", android.widget.Toast.LENGTH_SHORT).show();
+                return;
+            }
+            multiSelectMode = true;
+            for (View r : MULTI_ROWS) {
+                installMultiSelectTouch(r);
+            }
+            createMultiSelectBar(a, root);
+            updateMultiSelectUi();
+            multiSelectHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+            multiSelectScan = new Runnable() {
+                @Override public void run() {
+                    if (!multiSelectMode) return;
+                    try {
+                        Activity act = topActivity == null ? null : topActivity.get();
+                        if (act != null) {
+                            java.util.List<View> rows = new ArrayList<>();
+                            collectMessageRows(act.getWindow().getDecorView(), rows);
+                            for (View r : rows) {
+                                installMultiSelectTouch(r);
+                                if (!MULTI_ROWS.contains(r)) MULTI_ROWS.add(r);
+                            }
+                            updateMultiSelectUi();
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    if (multiSelectHandler != null) multiSelectHandler.postDelayed(this, 400);
+                }
+            };
+            multiSelectHandler.postDelayed(multiSelectScan, 300);
+            log("multi select enter rows=" + MULTI_ROWS.size());
+        } catch (Throwable t) {
+            log("multi select enter err " + t);
+        }
+    }
+
+    private static void collectMessageRows(View v, List<View> out) {
+        if (v == null) return;
+        String n = v.getClass().getName();
+        if (n.startsWith("com.tencent.wework.msg.views.MessageList")
+                && n.contains("ItemView")
+                && !n.contains("System") && !n.contains("Time") && !n.contains("Date")
+                && !n.contains("Tip") && !n.contains("Header") && !n.contains("Footer")
+                && !n.contains("Load")
+                && v.getHeight() >= dp(v.getContext(), 24)) {
+            out.add(v);
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) collectMessageRows(g.getChildAt(i), out);
+        }
+    }
+
+    private static void installMultiSelectTouch(View r) {
+        if (r == null || MULTI_BOUND.contains(r)) return;
+        MULTI_BOUND.add(r);
+        MULTI_ORIGINAL_BG.put(r, r.getBackground());
+        r.setOnTouchListener(new View.OnTouchListener() {
+            float downY;
+            boolean moved;
+            @Override
+            public boolean onTouch(View v, android.view.MotionEvent e) {
+                if (e.getAction() == android.view.MotionEvent.ACTION_DOWN) {
+                    downY = e.getRawY();
+                    moved = false;
+                    return true;
+                }
+                if (e.getAction() == android.view.MotionEvent.ACTION_MOVE) {
+                    if (Math.abs(e.getRawY() - downY) > dp(v.getContext(), 8)) moved = true;
+                    return true;
+                }
+                if (e.getAction() == android.view.MotionEvent.ACTION_UP) {
+                    if (!moved && v.getHeight() >= dp(v.getContext(), 24)) toggleMultiSelectRow(v);
+                    return true;
+                }
+                return true;
+            }
+        });
+    }
+
+    private static void clearMultiBitmaps() {
+        try {
+            for (android.graphics.Bitmap b : MULTI_SELECTED_BITMAPS.values()) if (b != null) b.recycle();
+        } catch (Throwable ignored) {
+        }
+        MULTI_SELECTED_BITMAPS.clear();
+    }
+
+    private static android.graphics.Bitmap captureMultiRow(View row) {
+        try {
+            if (row == null || row.getWidth() <= 0 || row.getHeight() <= 0) return null;
+            int w = row.getWidth();
+            int h = row.getHeight();
+            android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888);
+            android.graphics.Canvas c = new android.graphics.Canvas(b);
+            c.drawColor(0xFFFFFFFF);
+            row.draw(c);
+            return b;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String multiRowKey(View row) {
+        try {
+            Object item = XposedHelpers.callMethod(row, "getMessageItem");
+            if (item != null) {
+                for (String m : new String[]{"getId", "getMsgId", "getLocalId", "getMessageId", "getSendTime"}) {
+                    try {
+                        Object v = XposedHelpers.callMethod(item, m);
+                        if (v != null) {
+                            String s = String.valueOf(v);
+                            if (!s.equals("0")) return row.getClass().getName() + ":" + m + ":" + s;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        String tag = row.getTag() == null ? "" : String.valueOf(row.getTag());
+        if (!tag.isEmpty()) return row.getClass().getName() + ":tag:" + tag;
+        StringBuilder sb = new StringBuilder(row.getClass().getName());
+        collectRowText(row, sb);
+        return sb.toString();
+    }
+
+    private static void collectRowText(View v, StringBuilder sb) {
+        if (v instanceof TextView) {
+            CharSequence cs = ((TextView) v).getText();
+            if (cs != null) sb.append('|').append(cs);
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) collectRowText(g.getChildAt(i), sb);
+        }
+    }
+
+    private static void toggleMultiSelectRow(View row) {
+        if (!multiSelectMode) return;
+        if (!MULTI_ROWS.contains(row)) MULTI_ROWS.add(row);
+        String key = multiRowKey(row);
+        MULTI_ROW_KEYS.put(row, key);
+        if (MULTI_SELECTED_KEYS.contains(key)) {
+            MULTI_SELECTED_KEYS.remove(key);
+            android.graphics.Bitmap oldBmp = MULTI_SELECTED_BITMAPS.remove(key);
+            if (oldBmp != null) oldBmp.recycle();
+        } else {
+            MULTI_SELECTED_KEYS.add(key);
+            android.graphics.Bitmap bmp = captureMultiRow(row);
+            if (bmp != null) MULTI_SELECTED_BITMAPS.put(key, bmp);
+        }
+        updateMultiSelectUi();
+    }
+
+    private static void updateMultiSelectUi() {
+        try {
+            for (View row : MULTI_ROWS) {
+                String key = multiRowKey(row);
+                if (MULTI_SELECTED_KEYS.contains(key)) {
+                    GradientDrawable gd = new GradientDrawable();
+                    gd.setColor(0x22007AFF);
+                    gd.setStroke(dp(row.getContext(), 2), 0xFF007AFF);
+                    row.setBackground(gd);
+                } else {
+                    android.graphics.drawable.Drawable bg = MULTI_ORIGINAL_BG.get(row);
+                    row.setBackground(bg);
+                }
+            }
+            if (multiSelectCount != null) multiSelectCount.setText("已选 " + MULTI_SELECTED_KEYS.size() + " 条");
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void createMultiSelectBar(Activity a, View root) {
+        if (multiSelectBar != null) {
+            try { ((ViewGroup) multiSelectBar.getParent()).removeView(multiSelectBar); } catch (Throwable ignored) {}
+        }
+        LinearLayout bar = new LinearLayout(a);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setBackgroundColor(0xE6222222);
+        int p = dp(a, 8);
+        bar.setPadding(p, 0, p, 0);
+        TextView count = new TextView(a);
+        count.setTextColor(0xFFFFFFFF);
+        count.setTextSize(14);
+        count.setText("已选 0 条");
+        multiSelectCount = count;
+        bar.addView(count, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView save = new TextView(a);
+        save.setText("保存截图");
+        save.setTextColor(0xFF66CCFF);
+        save.setTextSize(14);
+        save.setPadding(dp(a, 12), dp(a, 8), dp(a, 12), dp(a, 8));
+        save.setOnClickListener(v -> saveMultiSelectScreenshot(a, root));
+        bar.addView(save);
+        TextView cancel = new TextView(a);
+        cancel.setText("取消");
+        cancel.setTextColor(0xFFFFFFFF);
+        cancel.setTextSize(14);
+        cancel.setPadding(dp(a, 12), dp(a, 8), dp(a, 12), dp(a, 8));
+        cancel.setOnClickListener(v -> exitMultiSelectMode());
+        bar.addView(cancel);
+        int top = dp(a, 100);
+        try {
+            View title = findChatTitleView(a);
+            if (title != null) {
+                int[] tl = new int[2];
+                int[] rl = new int[2];
+                title.getLocationOnScreen(tl);
+                root.getLocationOnScreen(rl);
+                top = Math.max(dp(a, 60), tl[1] - rl[1] + title.getHeight() + dp(a, 4));
+            }
+        } catch (Throwable ignored) {
+        }
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(a, 42), Gravity.TOP);
+        lp.topMargin = top;
+        ((ViewGroup) root).addView(bar, lp);
+        bar.bringToFront();
+        multiSelectBar = bar;
+    }
+
+    private static void exitMultiSelectMode() {
+        try {
+            multiSelectMode = false;
+            if (multiSelectHandler != null && multiSelectScan != null) multiSelectHandler.removeCallbacks(multiSelectScan);
+            multiSelectHandler = null;
+            multiSelectScan = null;
+            for (View row : MULTI_BOUND) {
+                try {
+                    row.setOnTouchListener(null);
+                    row.setBackground(MULTI_ORIGINAL_BG.get(row));
+                } catch (Throwable ignored) {
+                }
+            }
+            MULTI_BOUND.clear();
+            MULTI_ROWS.clear();
+            MULTI_SELECTED.clear();
+            MULTI_SELECTED_KEYS.clear();
+            MULTI_ROW_KEYS.clear();
+            clearMultiBitmaps();
+            MULTI_ORIGINAL_TOUCH.clear();
+            MULTI_ORIGINAL_BG.clear();
+            if (multiSelectBar != null) {
+                try { ((ViewGroup) multiSelectBar.getParent()).removeView(multiSelectBar); } catch (Throwable ignored) {}
+                multiSelectBar = null;
+            }
+            multiSelectCount = null;
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void drawActiveWatermark(Activity a, Canvas canvas, int height) {
+        if (hideWatermark || a == null || canvas == null) return;
+        View wmView = null;
+        try {
+            synchronized (WATER_WINDOWS) {
+                for (WeakReference<Object> ref : WATER_WINDOWS) {
+                    Object w = ref.get();
+                    if (w == null) continue;
+                    try {
+                        Object act = XposedHelpers.getObjectField(w, "d");
+                        if (act != null && act != a) continue;
+                        Object v = XposedHelpers.getObjectField(w, "c");
+                        if (v instanceof View) { wmView = (View) v; break; }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        if (wmView == null) return;
+        try {
+            int vh = Math.max(1, wmView.getHeight());
+            int y = 0;
+            while (y < height) {
+                canvas.save();
+                canvas.translate(0, y);
+                wmView.draw(canvas);
+                canvas.restore();
+                y += vh;
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void saveMultiSelectScreenshot(Activity a, View root) {
+        try {
+            if (MULTI_SELECTED_BITMAPS.isEmpty()) {
+                android.widget.Toast.makeText(a, "请先选择消息", android.widget.Toast.LENGTH_SHORT).show();
+                return;
+            }
+            final int[] rootLoc = new int[2];
+            root.getLocationOnScreen(rootLoc);
+            if (multiSelectBar != null) multiSelectBar.setVisibility(View.GONE);
+            Map<View, android.graphics.drawable.Drawable> temp = new java.util.HashMap<>();
+            for (View r : MULTI_ROWS) {
+                temp.put(r, r.getBackground());
+                r.setBackground(MULTI_ORIGINAL_BG.get(r));
+            }
+            root.invalidate();
+            int rootW = root.getWidth();
+            int rootH = root.getHeight();
+            Bitmap full = Bitmap.createBitmap(rootW, rootH, Bitmap.Config.ARGB_8888);
+            Canvas fc = new Canvas(full);
+            root.draw(fc);
+            View title = findChatTitleView(a);
+            int titleBottom = dp(a, 140);
+            if (title != null) {
+                int[] tl = new int[2];
+                title.getLocationOnScreen(tl);
+                titleBottom = Math.max(dp(a, 60), tl[1] - rootLoc[1] + title.getHeight() + dp(a, 8));
+            }
+            titleBottom = Math.min(titleBottom, rootH);
+            int totalH = titleBottom;
+            List<Bitmap> rowBmps = new ArrayList<>();
+            for (Bitmap b : MULTI_SELECTED_BITMAPS.values()) {
+                if (b == null || b.getHeight() <= 0) continue;
+                rowBmps.add(b);
+                totalH += b.getHeight();
+            }
+            if (rowBmps.isEmpty()) {
+                for (View r : MULTI_ROWS) r.setBackground(temp.get(r));
+                if (multiSelectBar != null) multiSelectBar.setVisibility(View.VISIBLE);
+                android.widget.Toast.makeText(a, "截图失败", android.widget.Toast.LENGTH_SHORT).show();
+                return;
+            }
+            Bitmap out = Bitmap.createBitmap(rootW, totalH, Bitmap.Config.ARGB_8888);
+            Canvas oc = new Canvas(out);
+            oc.drawColor(0xFFFFFFFF);
+            oc.drawBitmap(full, new android.graphics.Rect(0, 0, rootW, titleBottom),
+                    new android.graphics.Rect(0, 0, rootW, titleBottom), null);
+            int y = titleBottom;
+            for (Bitmap b : rowBmps) {
+                oc.drawBitmap(b, 0, y, null);
+                y += b.getHeight();
+            }
+            drawActiveWatermark(a, oc, out.getHeight());
+            for (View r : MULTI_ROWS) r.setBackground(temp.get(r));
+            if (multiSelectBar != null) multiSelectBar.setVisibility(View.VISIBLE);
+            String name = "WeCom_" + System.currentTimeMillis() + ".png";
+            android.content.ContentValues cv = new android.content.ContentValues();
+            cv.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, name);
+            cv.put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png");
+            cv.put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures");
+            android.net.Uri uri = a.getContentResolver().insert(
+                    android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
+            if (uri == null) throw new IOException("media insert failed");
+            try (java.io.OutputStream os = a.getContentResolver().openOutputStream(uri)) {
+                out.compress(Bitmap.CompressFormat.PNG, 100, os);
+            }
+            android.widget.Toast.makeText(a, "截图已保存到相册", android.widget.Toast.LENGTH_SHORT).show();
+            log("multi select saved " + name + " rows=" + rowBmps.size());
+            exitMultiSelectMode();
+        } catch (Throwable t) {
+            log("multi select save err " + t);
+            try {
+                if (multiSelectBar != null) multiSelectBar.setVisibility(View.VISIBLE);
+            } catch (Throwable ignored) {}
+            android.widget.Toast.makeText(a, "截图失败: " + t, android.widget.Toast.LENGTH_SHORT).show();
         }
     }
 
